@@ -1,0 +1,2048 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0a1420">
+<title>云际 SKYBOUND · H5 模拟飞行</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;overflow:hidden;background:#08121d;font-family:"PingFang SC","Microsoft YaHei","Hiragino Sans GB",-apple-system,system-ui,sans-serif;color:#eaf4ff;user-select:none;touch-action:none}
+#game{position:fixed;inset:0;width:100%;height:100%;display:block}
+.layer{position:fixed;inset:0;z-index:10}
+.hide{display:none!important}
+
+/* ---------- 载入 ---------- */
+#loading{display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 35%,#1a3b5e 0%,#08121d 70%);z-index:50;gap:18px}
+#loading .lg{font-size:13px;letter-spacing:.42em;color:#7fd8c8;text-transform:uppercase}
+#loading .lt{font-size:30px;font-weight:200;letter-spacing:.55em;text-indent:.55em}
+#loading .bar{width:min(340px,70vw);height:2px;background:rgba(255,255,255,.12);overflow:hidden}
+#loading .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#4fd1b0,#a8e9ff);transition:width .2s}
+#loading .st{font-size:12px;color:#7f9bb5;letter-spacing:.1em}
+
+/* ---------- 选机菜单 ---------- */
+#menu{background:linear-gradient(180deg,rgba(5,14,24,.80) 0%,rgba(5,14,24,.42) 42%,rgba(5,14,24,.86) 100%);backdrop-filter:blur(3px);overflow-y:auto;display:flex;flex-direction:column;align-items:center;padding:clamp(22px,4vh,52px) 18px 30px}
+.mhead{text-align:center;margin-bottom:clamp(14px,2.6vh,30px)}
+.mhead .en{font-size:11px;letter-spacing:.62em;color:#5fd8bd;text-indent:.62em;margin-bottom:9px}
+.mhead h1{font-size:clamp(30px,5.2vw,52px);font-weight:200;letter-spacing:.34em;text-indent:.34em;line-height:1.1}
+.mhead .sub{font-size:12px;color:#8fa9bf;letter-spacing:.2em;margin-top:10px}
+.mwrap{width:min(1080px,96vw)}
+.sec{font-size:11px;letter-spacing:.34em;color:#7fd8c8;margin:0 0 12px 2px;display:flex;align-items:center;gap:10px}
+.sec:after{content:"";flex:1;height:1px;background:linear-gradient(90deg,rgba(127,216,200,.35),transparent)}
+.planes{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:22px}
+.card{position:relative;background:linear-gradient(160deg,rgba(20,42,62,.72),rgba(9,22,36,.78));border:1px solid rgba(120,190,210,.16);border-radius:14px;padding:14px 14px 12px;cursor:pointer;transition:.22s;overflow:hidden}
+.card:hover{border-color:rgba(127,216,200,.5);transform:translateY(-3px)}
+.card.on{border-color:#69e3c2;background:linear-gradient(160deg,rgba(28,72,80,.78),rgba(9,30,42,.85));box-shadow:0 0 0 1px rgba(105,227,194,.3),0 14px 40px rgba(0,0,0,.35)}
+.card .tag{position:absolute;top:12px;right:12px;font-size:10px;letter-spacing:.14em;color:#6f93a9;border:1px solid rgba(120,170,190,.22);padding:2px 7px;border-radius:20px}
+.card canvas{width:100%;height:104px;display:block}
+.card h3{font-size:16px;font-weight:500;letter-spacing:.08em;margin-top:2px}
+.card .en2{font-size:10px;letter-spacing:.22em;color:#7797ac;margin:3px 0 10px}
+.card p{font-size:11px;color:#9db6c7;line-height:1.6;min-height:34px}
+.stats{margin-top:10px;display:grid;gap:5px}
+.stat{display:flex;align-items:center;gap:7px;font-size:10px;color:#87a3b6}
+.stat span{width:30px;flex:none}
+.stat i{flex:1;height:3px;background:rgba(255,255,255,.09);border-radius:3px;overflow:hidden}
+.stat i b{display:block;height:100%;background:linear-gradient(90deg,#4ac6b0,#a6f0d8);border-radius:3px}
+.opts{display:flex;flex-wrap:wrap;gap:22px;margin-bottom:20px}
+.opt{min-width:190px}
+.opt .lbl{font-size:11px;letter-spacing:.22em;color:#8fb0c2;margin-bottom:9px}
+.chips{display:flex;gap:7px;flex-wrap:wrap}
+.chip{font-size:11px;padding:6px 13px;border-radius:20px;border:1px solid rgba(130,180,200,.22);color:#9db8c9;cursor:pointer;transition:.18s;background:rgba(255,255,255,.02)}
+.chip:hover{border-color:rgba(127,216,200,.55)}
+.chip.on{background:rgba(105,227,194,.14);border-color:#69e3c2;color:#c8fff0}
+.chip.dot{padding:6px 9px;display:flex;align-items:center;gap:6px}
+.chip.dot i{width:10px;height:10px;border-radius:50%;display:block}
+.footer{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;border-top:1px solid rgba(140,190,210,.14);padding-top:16px}
+.keys{font-size:11px;color:#83a0b4;line-height:1.9}
+.keys kbd{display:inline-block;border:1px solid rgba(150,200,215,.28);border-radius:4px;padding:0 5px;font:11px/17px monospace;color:#c7e4ef;margin:0 2px;background:rgba(255,255,255,.04)}
+#startBtn{flex:none;background:linear-gradient(120deg,#63dfbc,#7fd0e8);color:#06212a;border:0;border-radius:30px;padding:14px 40px;font-size:15px;font-weight:700;letter-spacing:.22em;cursor:pointer;box-shadow:0 8px 30px rgba(80,210,190,.25);transition:.2s}
+#startBtn:hover{transform:translateY(-2px);box-shadow:0 12px 34px rgba(80,210,190,.4)}
+
+/* ---------- 触摸控制 ---------- */
+#touch{z-index:12;pointer-events:none}
+#stick{position:absolute;left:max(24px,5vw);bottom:max(28px,7vh);width:132px;height:132px;border-radius:50%;border:1px solid rgba(160,225,220,.28);background:radial-gradient(circle,rgba(30,70,80,.20),rgba(10,30,45,.28));pointer-events:auto}
+#stick .knob{position:absolute;left:50%;top:50%;width:52px;height:52px;margin:-26px 0 0 -26px;border-radius:50%;background:radial-gradient(circle at 35% 30%,rgba(150,240,220,.55),rgba(40,110,120,.5));border:1px solid rgba(180,255,235,.5);box-shadow:0 4px 18px rgba(0,0,0,.3)}
+#stick .cross{position:absolute;inset:0;border-radius:50%;background:linear-gradient(transparent 49.4%,rgba(150,220,215,.16) 49.4%,rgba(150,220,215,.16) 50.6%,transparent 50.6%),linear-gradient(90deg,transparent 49.4%,rgba(150,220,215,.16) 49.4%,rgba(150,220,215,.16) 50.6%,transparent 50.6%)}
+#thr{position:absolute;right:max(24px,5vw);bottom:max(28px,7vh);width:44px;height:150px;border-radius:22px;border:1px solid rgba(160,225,220,.28);background:rgba(10,30,45,.3);pointer-events:auto;overflow:hidden}
+#thr .fill{position:absolute;left:0;right:0;bottom:0;height:55%;background:linear-gradient(0deg,rgba(90,220,180,.5),rgba(150,235,210,.18))}
+#thr .lab{position:absolute;top:8px;left:0;right:0;text-align:center;font-size:9px;letter-spacing:.1em;color:#9fd8cc}
+#thr .val{position:absolute;bottom:8px;left:0;right:0;text-align:center;font-size:10px;color:#d5fff2;font-family:monospace}
+.tbtns{position:absolute;right:max(24px,5vw);top:max(20px,3vh);display:flex;gap:8px;pointer-events:auto}
+.tbtn{width:42px;height:42px;border-radius:50%;border:1px solid rgba(160,225,220,.3);background:rgba(8,28,42,.5);color:#b9e9e0;font-size:11px;display:flex;align-items:center;justify-content:center;letter-spacing:.05em}
+
+/* ---------- 暂停 / 提示 ---------- */
+#pause{background:rgba(4,12,20,.72);backdrop-filter:blur(9px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;z-index:20}
+#pause h2{font-size:26px;font-weight:200;letter-spacing:.4em;text-indent:.4em}
+.pbtn{font-size:12px;letter-spacing:.18em;padding:11px 30px;border-radius:24px;border:1px solid rgba(130,220,205,.4);background:rgba(30,70,80,.3);color:#c9f5ea;cursor:pointer}
+.pbtn:hover{background:rgba(60,140,140,.35)}
+#toast{position:fixed;z-index:30;left:50%;top:16%;transform:translateX(-50%);font-size:12px;letter-spacing:.16em;color:#d8fff2;background:rgba(6,26,34,.72);border:1px solid rgba(110,225,200,.35);padding:9px 20px;border-radius:22px;pointer-events:none;opacity:0;transition:opacity .25s;white-space:nowrap}
+#warn{position:fixed;z-index:15;left:50%;top:28%;transform:translateX(-50%);font-size:13px;font-weight:700;letter-spacing:.26em;color:#ffd28a;text-shadow:0 0 16px rgba(255,140,60,.7);pointer-events:none;opacity:0;transition:opacity .2s}
+/* ---------- 设备自检 ---------- */
+.devbar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:14px;font-size:10px;color:#7f9bb5;letter-spacing:.08em}
+.devbtn{font-size:10px;letter-spacing:.14em;padding:6px 15px;border-radius:16px;border:1px solid rgba(130,220,205,.35);background:rgba(30,70,80,.25);color:#b9e9e0;cursor:pointer}
+.devbtn:hover{border-color:#69e3c2}
+#devPanel{z-index:25;background:rgba(4,12,20,.78);backdrop-filter:blur(9px);display:flex;align-items:center;justify-content:center;padding:20px}
+.devcard{width:min(580px,94vw);max-height:88vh;overflow:auto;background:linear-gradient(160deg,rgba(18,42,60,.97),rgba(8,20,32,.98));border:1px solid rgba(120,200,210,.28);border-radius:16px;padding:22px 24px}
+.devcard h2{font-size:16px;font-weight:300;letter-spacing:.2em;margin-bottom:16px;color:#9fe8d4}
+.devcard table{width:100%;border-collapse:collapse;font-size:11px;line-height:1.75}
+.devcard td{padding:3px 0;border-bottom:1px solid rgba(140,190,210,.10);vertical-align:top}
+.devcard td:first-child{color:#7f9bb5;width:36%;white-space:nowrap}
+.devcard td:last-child{color:#d8f2ff;word-break:break-all;font-family:ui-monospace,Consolas,monospace}
+.devcard .ok{color:#69e3c2}.devcard .bad{color:#ffc58a}
+.devcard .note{margin:14px 0 0;font-size:11px;line-height:1.85;color:#9db6c7}
+.devcard .pbtn{display:block;margin:18px auto 0}
+@media(max-width:760px){.planes{grid-template-columns:1fr;gap:9px}.card{display:grid;grid-template-columns:112px 1fr;gap:4px 12px;padding:10px}.card canvas{grid-row:span 4;height:92px}.card h3{margin:0}.card .en2{margin:2px 0}.card p{min-height:0;font-size:10px}.stats{margin-top:4px}.footer{justify-content:center}#startBtn{width:100%}.keys{font-size:10px}}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div id="loading" class="layer">
+  <div class="lg">SKYBOUND FLIGHT SIMULATOR</div>
+  <div class="lt">云 际</div>
+  <div class="bar"><i id="lbar"></i></div>
+  <div class="st" id="lst">正在生成地形…</div>
+</div>
+
+<div id="menu" class="layer hide">
+  <div class="mhead">
+    <div class="en">SKYBOUND / H5 FLIGHT SIMULATOR</div>
+    <h1>云 际</h1>
+    <div class="sub">连续地形 · 山体投影 · 大气散射 · 三维机体 · 升力飞行模型</div>
+  </div>
+  <div class="mwrap">
+    <div class="sec">01 / 选择机型</div>
+    <div class="planes" id="planes"></div>
+    <div class="opts">
+      <div class="opt"><div class="lbl">02 / 光照时段</div><div class="chips" id="timeChips"></div></div>
+      <div class="opt"><div class="lbl">03 / 机身涂装</div><div class="chips" id="paintChips"></div></div>
+      <div class="opt"><div class="lbl">04 / 渲染画质</div><div class="chips" id="qualChips"></div></div>
+    </div>
+    <div class="footer">
+      <div class="keys">
+        <kbd>W</kbd><kbd>S</kbd> 俯仰　<kbd>A</kbd><kbd>D</kbd> 滚转 / 转向　<kbd>Q</kbd><kbd>E</kbd> 方向舵<br>
+        <kbd>Shift</kbd><kbd>Ctrl</kbd> 油门　<kbd>F</kbd> 襟翼　<kbd>G</kbd> 起落架　<kbd>V</kbd> 视角<br>
+        <kbd>P</kbd> 暂停　<kbd>R</kbd> 重置　<kbd>M</kbd> 音效　鼠标拖拽 = 操纵杆 / 滚轮 = 油门<br>
+        移动端：左侧摇杆控制姿态，右侧滑杆控制油门
+      </div>
+      <button id="startBtn">开 始 飞 行</button>
+    </div>
+    <div class="devbar">
+      <span id="devShort">正在检测设备能力…</span>
+      <button class="devbtn" id="devBtn">设备自检</button>
+    </div>
+  </div>
+</div>
+
+<div id="touch" class="layer hide">
+  <div id="stick"><div class="cross"></div><div class="knob"></div></div>
+  <div id="thr"><div class="lab">油门</div><div class="fill"></div><div class="val">55%</div></div>
+  <div class="tbtns">
+    <div class="tbtn" data-act="view">视角</div>
+    <div class="tbtn" data-act="flap">襟翼</div>
+    <div class="tbtn" data-act="gear">起落</div>
+    <div class="tbtn" data-act="pause">暂停</div>
+  </div>
+</div>
+
+<div id="pause" class="layer hide">
+  <h2>已 暂 停</h2>
+  <button class="pbtn" id="resumeBtn">继续飞行</button>
+  <button class="pbtn" id="resetBtn">重置到起点</button>
+  <button class="pbtn" id="menuBtn">返回选机</button>
+</div>
+
+<div id="devPanel" class="layer hide">
+  <div class="devcard">
+    <h2>设备自检 / DEVICE CHECK</h2>
+    <table id="devBody"></table>
+    <p class="note" id="devNote"></p>
+    <button class="pbtn" id="devClose">关闭</button>
+  </div>
+</div>
+
+<div id="toast"></div>
+<div id="warn">拉　起　·　PULL UP</div>
+
+<script>
+'use strict';
+/* =========================================================================
+   云际 SKYBOUND — 纯 Canvas 2D 高度场光线投射飞行模拟
+   无外部依赖 / 连续分形地形 / 预烘焙地表 / 大气雾 / 村庄树木 / 飞行仪表
+   ========================================================================= */
+
+const $ = s => document.querySelector(s);
+const clamp=(v,a,b)=>v<a?a:(v>b?b:v);
+const lerp=(a,b,t)=>a+(b-a)*t;
+const smoothstep=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t)};
+const TAU=Math.PI*2;
+
+const canvas=$('#game'), ctx=canvas.getContext('2d',{alpha:false});
+let W=0,H=0,DPR=1,S=1;
+
+/* ---------------- 周期噪声（可无限平铺） ---------------- */
+const GRID=1024, CELL=7, WORLD=GRID*CELL;
+function hash2(x,y,s){
+  let n=Math.imul(x,374761393)+Math.imul(y,668265263)+Math.imul(s,1442695041);
+  n=Math.imul(n^(n>>>13),1274126177);
+  return ((n^(n>>>16))>>>0)/4294967295;
+}
+function pnoise(x,y,period,seed){
+  const x0=Math.floor(x),y0=Math.floor(y),fx=x-x0,fy=y-y0;
+  const u=fx*fx*fx*(fx*(fx*6-15)+10),v=fy*fy*fy*(fy*(fy*6-15)+10);
+  const X0=((x0%period)+period)%period,X1=(X0+1)%period;
+  const Y0=((y0%period)+period)%period,Y1=(Y0+1)%period;
+  const a=hash2(X0,Y0,seed),b=hash2(X1,Y0,seed),c=hash2(X0,Y1,seed),d=hash2(X1,Y1,seed);
+  const p=a+(b-a)*u,q=c+(d-c)*u;
+  return p+(q-p)*v;
+}
+function fbmP(x,y,base,oct,seed){
+  let s=0,amp=.5,n=0,f=base;
+  for(let k=0;k<oct;k++){s+=amp*pnoise(x/f,y/f,GRID/f,seed+k*131);n+=amp;amp*=.5;f*=.5;}
+  return s/n;
+}
+function ridgedP(x,y,base,oct,seed){
+  let s=0,amp=.5,n=0,f=base,prev=.5;
+  for(let k=0;k<oct;k++){
+    const q=pnoise(x/f,y/f,GRID/f,seed+k*97);
+    let r=1-Math.abs(q*2-1); r*=r;
+    s+=amp*r*(.55+.75*prev); n+=amp; prev=r; amp*=.5; f*=.5;
+  }
+  return s/n;
+}
+
+/* ---------------- 世界数据 ---------------- */
+let HM=null, CR=null, CG=null, CB=null, WATER=null, FOREST=null;
+let objects=[], buckets=null, BN=0;
+let START={x:WORLD*.33,z:WORLD*.31,yaw:.62};
+const BUCKET=170;
+
+let seedRnd=20261128;
+function rnd(){seedRnd=(Math.imul(seedRnd,1664525)+1013904223)>>>0;return seedRnd/4294967296;}
+
+function hIndex(i,j){return ((j%GRID)+GRID)%GRID*GRID+((i%GRID)+GRID)%GRID;}
+function sampleH(wx,wz){
+  const gx=((wx/CELL)%GRID+GRID)%GRID, gz=((wz/CELL)%GRID+GRID)%GRID;
+  const i0=gx|0,j0=gz|0,fx=gx-i0,fz=gz-j0;
+  const i1=(i0+1)%GRID,j1=(j0+1)%GRID;
+  const a=HM[j0*GRID+i0],b=HM[j0*GRID+i1],c=HM[j1*GRID+i0],d=HM[j1*GRID+i1];
+  return lerp(lerp(a,b,fx),lerp(c,d,fx),fz);
+}
+function wrapDelta(d){if(d>WORLD*.5)d-=WORLD;if(d<-WORLD*.5)d+=WORLD;return d;}
+
+const PALETTES=[
+  [96,132,68],[118,150,72],[142,158,82],[166,162,88],[112,140,66],
+  [128,146,74],[176,168,96],[86,124,62],[152,152,84]
+];
+
+async function buildWorld(prog){
+  const N=GRID*GRID;
+  HM=new Float32Array(N); WATER=new Uint8Array(N); FOREST=new Uint8Array(N);
+  const tick=()=>new Promise(r=>setTimeout(r,0));
+  // --- 高度场 ---
+  for(let j=0;j<GRID;j++){
+    for(let i=0;i<GRID;i++){
+      const cont=fbmP(i,j,512,4,11);
+      const mask=smoothstep(.485,.685,cont);
+      const ridge=ridgedP(i,j,512,6,223);
+      const mtn=mask*(Math.pow(ridge,1.35)*880+54);
+      const hill=fbmP(i,j,256,4,407)*46;
+      const plain=fbmP(i,j,128,5,619)*9;
+      const broad=fbmP(i,j,512,2,811)*24;
+      let h=plain+hill*(1-mask*.55)+broad*(1-mask*.35)+mtn;
+      // 河谷：大尺度低洼形成蜿蜒河床
+      const riverN=fbmP(i,j,256,3,991);
+      const valley=smoothstep(.40,.62,riverN)*(1-mask);
+      h-=valley*26;
+      if(h<4.2){h=3.2;WATER[j*GRID+i]=1;}
+      HM[j*GRID+i]=h;
+    }
+    if((j&(LITE?15:63))===(LITE?15:63)){prog('正在雕刻山脉与河谷…',(j/GRID)*.48);await tick();}
+  }
+  // --- 地表颜色 + 静态光照 ---
+  CR=new Uint8Array(N);CG=new Uint8Array(N);CB=new Uint8Array(N);
+  const sx=.52,sh=.74,sz=.43,SUNX=.68,SUNZ=.73;
+  for(let j=0;j<GRID;j++){
+    for(let i=0;i<GRID;i++){
+      const idx=j*GRID+i, h=HM[idx];
+      const dx=(HM[j*GRID+(i+1)%GRID]-HM[j*GRID+(i-1+GRID)%GRID])/(2*CELL);
+      const dz=(HM[((j+1)%GRID)*GRID+i]-HM[((j-1+GRID)%GRID)*GRID+i])/(2*CELL);
+      // 山体投射阴影：沿太阳方向做指数递增的地平线搜索（近密远疏）
+      let occ=0,sd=3.0;
+      for(let s=0;s<(LITE?6:10);s++){
+        const hh=HM[hIndex((i+SUNX*sd)|0,(j+SUNZ*sd)|0)];
+        const need=h+1.05*sd*CELL;
+        if(hh>need){const o=clamp((hh-need)/(38+sd*CELL*.30),0,1);if(o>occ)occ=o;}
+        sd*=(LITE?2.15:1.60);
+      }
+      const shadow=1-occ*.58;
+      let nx=-dx,ny=1,nz=-dz; const inv=1/Math.sqrt(nx*nx+ny*ny+nz*nz);
+      nx*=inv;ny*=inv;nz*=inv;
+      const lam=Math.max(0,nx*sx+ny*sh+nz*sz);
+      const shade=.36+.78*lam*shadow;
+      let r,g,b;
+      if(WATER[idx]){
+        const rip=pnoise(i*.5,j*.5,512,55)*14;
+        r=52+rip;g=96+rip;b=124+rip;
+      }else{
+        const f=fbmP(i,j,128,3,1301);
+        const fid=Math.min(8,(f*9)|0);
+        const pal=PALETTES[fid];
+        // 田块等值线（弯曲田埂，绝无方格）
+        const fq=f*11, fr=fq-Math.floor(fq), edge=Math.min(fr,1-fr);
+        const furrow=Math.sin((i*Math.cos(fid*.7)+j*Math.sin(fid*.7))*.55)*5.0;
+        const detail=(pnoise(i*.5,j*.5,512,77)-.5)*22;
+        let t=1+(detail+furrow)*.01*(1-smoothstep(55,140,h)*.95);
+        r=pal[0]*t;g=pal[1]*t;b=pal[2]*t;
+        if(edge<.026){const k=1-edge/.026;r=lerp(r,74,k*.72);g=lerp(g,88,k*.72);b=lerp(b,58,k*.72);}
+        // 森林斑块
+        const fo=fbmP(i,j,64,4,1777);
+        const fmask=smoothstep(.58,.73,fo)*(1-smoothstep(95,175,h));
+        FOREST[idx]=(fmask*255)|0;
+        if(fmask>0){
+          const fr2=68+(pnoise(i,j,GRID,31)*40);
+          const fg2=100+(pnoise(i+9,j,GRID,31)*46);
+          const fb2=58+(pnoise(i,j+9,GRID,31)*26);
+          r=lerp(r,fr2,fmask*.94);g=lerp(g,fg2,fmask*.94);b=lerp(b,fb2,fmask*.94);
+        }
+        // 岩层 / 雪线（连续过渡）
+        const rk=smoothstep(140,230,h+(pnoise(i*.25,j*.25,256,61)-.5)*30);
+        r=lerp(r,158,rk);g=lerp(g,152,rk);b=lerp(b,144,rk);
+        const sn=smoothstep(170,245,h+(pnoise(i*.25,j*.25,256,91)-.5)*46)
+                 *(1-smoothstep(.75,1.9,Math.hypot(dx,dz))*.72);
+        r=lerp(r,236,sn);g=lerp(g,240,sn);b=lerp(b,246,sn);
+        const lum=r*.30+g*.59+b*.11;
+        r=lum+(r-lum)*1.17;g=lum+(g-lum)*1.17;b=lum+(b-lum)*1.17;
+        r*=shade;g*=shade;b*=shade;
+      }
+      CR[idx]=clamp(r,0,255);CG[idx]=clamp(g,0,255);CB[idx]=clamp(b,0,255);
+    }
+    if((j&(LITE?15:63))===(LITE?15:63)){prog('正在铺设田野与林地…',.48+(j/GRID)*.36);await tick();}
+  }
+  // --- 村庄 + 道路 ---
+  const villages=[];
+  let guard=0;
+  while(villages.length<34&&guard++<6000){
+    const x=rnd()*WORLD,z=rnd()*WORLD,h=sampleH(x,z);
+    if(h<12||h>105||WATER[hIndex((x/CELL)|0,(z/CELL)|0)])continue;
+    let ok=true;
+    for(const v of villages){const dx=wrapDelta(x-v.x),dz=wrapDelta(z-v.z);if(dx*dx+dz*dz<450*450){ok=false;break;}}
+    if(ok)villages.push({x,z});
+  }
+  // 乡间道路：村庄之间用弯曲曲线连接，烘焙进地表色
+  function brush(wx,wz,rad,col){
+    const gi=wx/CELL,gj=wz/CELL,r=rad/CELL;
+    for(let j=Math.floor(gj-r);j<=gj+r;j++)for(let i=Math.floor(gi-r);i<=gi+r;i++){
+      const d=Math.hypot(i-gi,j-gj)/r;if(d>1)continue;
+      const k=(1-d)*.85,idx=hIndex(i,j);
+      if(WATER[idx])continue;
+      CR[idx]=lerp(CR[idx],col[0],k);CG[idx]=lerp(CG[idx],col[1],k);CB[idx]=lerp(CB[idx],col[2],k);
+    }
+  }
+  const roadCol=[176,158,120];
+  for(let k=0;k<villages.length;k++){
+    const a=villages[k],b=villages[(k+Math.floor(rnd()*7)+3)%villages.length];
+    let bx=wrapDelta(b.x-a.x),bz=wrapDelta(b.z-a.z);
+    if(bx*bx+bz*bz>1500*1500){bx*=.4;bz*=.4;}
+    const mx=a.x+bx*.5+(rnd()-.5)*380,mz=a.z+bz*.5+(rnd()-.5)*380;
+    for(let t=0;t<=1;t+=1/260){
+      const u=1-t;
+      const px=u*u*a.x+2*u*t*mx+t*t*(a.x+bx);
+      const pz=u*u*a.z+2*u*t*mz+t*t*(a.z+bz);
+      brush(px,pz,5.5,roadCol);
+    }
+  }
+  // --- 地物（房屋 / 树木） ---
+  objects=[];BN=Math.ceil(WORLD/BUCKET);buckets=new Array(BN*BN);
+  for(let i=0;i<buckets.length;i++)buckets[i]=[];
+  function addObj(o){
+    const bx=clamp(Math.floor(o.x/BUCKET),0,BN-1),bz=clamp(Math.floor(o.z/BUCKET),0,BN-1);
+    buckets[bz*BN+bx].push(o);objects.push(o);
+  }
+  for(const v of villages){
+    const n=16+((rnd()*22)|0),ang=rnd()*TAU;
+    for(let k=0;k<n;k++){
+      const a=ang+rnd()*TAU,d=18+Math.sqrt(rnd())*135;
+      const x=(v.x+Math.cos(a)*d+WORLD)%WORLD,z=(v.z+Math.sin(a)*d*.8+WORLD)%WORLD;
+      const h=sampleH(x,z);if(h<9||h>135)continue;
+      addObj({x,z,y:h,t:0,w:7+rnd()*5,hh:8+rnd()*6,rh:5+rnd()*4,
+              rot:rnd()*TAU,c:((rnd()*3)|0),sz:0});
+    }
+    for(let k=0;k<20;k++){
+      const a=rnd()*TAU,d=30+rnd()*190;
+      const x=(v.x+Math.cos(a)*d+WORLD)%WORLD,z=(v.z+Math.sin(a)*d+WORLD)%WORLD;
+      addObj({x,z,y:sampleH(x,z),t:1,w:5+rnd()*5,hh:9+rnd()*7,c:((rnd()*3)|0),sz:0});
+    }
+    // 村中地标：尖顶教堂，让聚落在低空一眼可辨
+    const lx=(v.x+(rnd()-.5)*46+WORLD)%WORLD,lz=(v.z+(rnd()-.5)*46+WORLD)%WORLD;
+    addObj({x:lx,z:lz,y:sampleH(lx,lz),t:2,w:9,hh:24+rnd()*10,rh:17,c:0,sz:0});
+  }
+  // 林地树木（按森林掩膜撒点）
+  for(let k=0;k<13000;k++){
+    const x=rnd()*WORLD,z=rnd()*WORLD;
+    const idx=hIndex((x/CELL)|0,(z/CELL)|0);
+    if(FOREST[idx]<110||WATER[idx])continue;
+    addObj({x,z,y:sampleH(x,z),t:1,w:5+rnd()*6,hh:10+rnd()*9,c:((rnd()*3)|0),sz:0});
+  }
+  prog('正在安放村庄与树丛…',.9);await tick();
+  return villages;
+}
+
+// 自动挑选「近处村庄 + 平坦田野 + 远方雪峰」的最佳起飞视角
+function pickStart(villages){
+  let best=null,bs=-1e9;
+  const ya=.62,sn=Math.sin(ya),cs=Math.cos(ya); // 固定朝向：与太阳方位接近，保证日晕入镜
+  for(let k=0;k<1100;k++){
+    const x=rnd()*WORLD,z=rnd()*WORLD,h=sampleH(x,z);
+    if(h<8||h>85)continue;
+    let far=0,near=0;
+    let wet=0;
+    for(let d=500;d<=2700;d+=125){
+      const px=x+sn*d,pz=z+cs*d,hh=sampleH(px,pz);
+      if(d>950&&hh>far)far=hh;    // 中距离雪峰，保留前景田野
+      if(d<900&&hh>near)near=hh;
+      if(d<1500&&WATER[hIndex((px/CELL)|0,(pz/CELL)|0)])wet++;
+    }
+    // 正前方有村庄加分
+    let vb=0;
+    for(let n=0;n<villages.length;n++){
+      const v=villages[n],dx=wrapDelta(v.x-x),dz=wrapDelta(v.z-z);
+      const zc=dx*sn+dz*cs,xc=dx*cs-dz*sn;
+      if(zc>320&&zc<1150&&Math.abs(xc)<zc*.42)vb+=95;
+    }
+    const score=far*1.90-near*1.35-h*.30+vb-wet*70;
+    if(score>bs){bs=score;best={x,z,yaw:ya};}
+  }
+  return best||START;
+}
+
+/* ---------------- 云纹理 ---------------- */
+let cloudTex=null;
+function cloudFbm(x,y){
+  let s=0,amp=.5,n=0,f=256;
+  for(let k=0;k<5;k++){s+=amp*pnoise(x/f,y/f*1.35,1024/f,1900+k*53);n+=amp;amp*=.5;f*=.5;}
+  return s/n;
+}
+function buildClouds(){
+  const cw=1024,ch=256,c=document.createElement('canvas');c.width=cw;c.height=ch;
+  const cc=c.getContext('2d'),id=cc.createImageData(cw,ch),buf=new Uint32Array(id.data.buffer);
+  for(let y=0;y<ch;y++)for(let x=0;x<cw;x++){
+    const n=cloudFbm(x,y),v=y/ch;
+    const a=smoothstep(.42,.66,n)*Math.pow(Math.sin(Math.PI*v),.65);
+    const sh=228-(1-n)*58+(1-v)*16;
+    const r=clamp(sh+7,0,255)|0,g=clamp(sh+10,0,255)|0,b=clamp(sh+16,0,255)|0;
+    buf[y*cw+x]=(((a*238)|0)<<24&0xff000000)|(b<<16)|(g<<8)|r;
+  }
+  cc.putImageData(id,0,0);cloudTex=c;
+}
+
+/* ---------------- 机型 / 时段 / 涂装 ---------------- */
+const PLANES=[
+  {id:'cessna',name:'晨曦 C-172',en:'SKYLANE / LIGHT TRAINER',tag:'入门 · 稳定',
+   desc:'高翼螺旋桨教练机。视野开阔、失速温和，最适合低空漫游田野与村庄。',
+   st:[42,38,55,88],cruise:64,max:82,min:26,thrust:26,drag:.0039,roll:1.05,pitch:.72,turn:.56,sink:1.6,mass:1.0,wing:1.0},
+  {id:'jet',name:'游隼 F-16',en:'FALCON / JET TRAINER',tag:'高速 · 灵敏',
+   desc:'单发喷气战机。加力后迅速掠过山脊，滚转凌厉，需要更大的操纵余量。',
+   st:[96,97,78,42],cruise:185,max:330,min:62,thrust:150,drag:.0027,roll:2.35,pitch:1.25,turn:1.02,sink:4.2,mass:1.5,wing:.78},
+  {id:'glider',name:'云雀 ASK-21',en:'LARK / SAILPLANE',tag:'静默 · 滑翔',
+   desc:'双座滑翔机，没有发动机。以高度换速度，借山脊上升气流长久留空。',
+   st:[26,58,72,96],cruise:38,max:92,min:20,thrust:0,drag:.0021,roll:1.25,pitch:.62,turn:.48,sink:.75,mass:.7,wing:1.55}
+];
+const PAINTS=[
+  {n:'晨雾白',c:'#e8f1f4',a:'#3aa8c8'},
+  {n:'落日橙',c:'#f0a35c',a:'#c8453c'},
+  {n:'松林绿',c:'#8fb89a',a:'#22604e'},
+  {n:'海军蓝',c:'#7fa6d0',a:'#173a70'}
+];
+const SKIES={
+  dawn:{top:[24,48,92],mid:[128,142,190],low:[232,180,154],hor:[255,214,178],fog:[210,202,200],sun:[255,226,186],tint:[1.07,.99,.94],sunY:-.185,sunSize:.055},
+  noon:{top:[20,84,166],mid:[84,156,220],low:[172,212,238],hor:[224,238,246],fog:[194,215,232],sun:[255,252,236],tint:[1,1,1],sunY:-.315,sunSize:.040},
+  dusk:{top:[22,34,84],mid:[112,94,152],low:[234,142,108],hor:[255,192,136],fog:[208,174,164],sun:[255,192,126],tint:[1.09,.95,.88],sunY:-.125,sunSize:.070}
+};
+const state={mode:'menu',plane:0,paint:0,time:'noon',quality:1,view:'chase',sound:true,
+  x:0,z:0,y:280,yaw:.55,pitch:0,roll:0,throttle:.62,speed:64,vy:0,stall:false,nearGround:false,
+  gear:0,flap:0,aoa:0,gforce:1,fpa:0,slip:0,turb:0,vySmooth:0,
+  autoT:0,timeAcc:0,frames:0,fps:60,crashed:false};
+let SK=SKIES.noon;
+const QS=new URLSearchParams(location.search),AUTO=QS.has('auto');
+const diag=document.createElement('div');diag.id='diag';diag.style.display='none';document.body.appendChild(diag);
+let errLog='';
+addEventListener('error',e=>{errLog+='ERROR: '+e.message+' @'+e.lineno+'\n';});
+addEventListener('unhandledrejection',e=>{errLog+='REJECT: '+e.reason+'\n';});
+
+/* ---------------- 设备能力探测 / 学习机低配档 ----------------
+   注意：getContext('webgl') 返回非 null 并不代表有 GPU —— 很多 WebView 会
+   回落到 SwiftShader / WARP 软件后端，那样比 Canvas 2D 更慢。所以必须读
+   UNMASKED_RENDERER_WEBGL 判断是不是软件渲染。                             */
+const BOOT_T0=performance.now();
+const CAP=(()=>{
+  const r={webgl:0,renderer:'不可用',vendor:'',software:true,maxTex:0,
+    cores:navigator.hardwareConcurrency||2,mem:navigator.deviceMemory||0,
+    dpr:devicePixelRatio||1,coarse:false,touch:false,pe:!!window.PointerEvent,bootMs:0};
+  try{r.coarse=matchMedia('(pointer: coarse)').matches;}catch(e){}
+  r.touch=('ontouchstart' in window)||(navigator.maxTouchPoints>0)||r.coarse;
+  const c=document.createElement('canvas');let g=null;
+  try{
+    g=c.getContext('webgl2');if(g)r.webgl=2;
+    if(!g){g=c.getContext('webgl')||c.getContext('experimental-webgl');if(g)r.webgl=1;}
+  }catch(e){}
+  if(g){
+    try{
+      const d=g.getExtension('WEBGL_debug_renderer_info');
+      r.renderer=d?String(g.getParameter(d.UNMASKED_RENDERER_WEBGL)):String(g.getParameter(g.RENDERER));
+      r.vendor=d?String(g.getParameter(d.UNMASKED_VENDOR_WEBGL)):String(g.getParameter(g.VENDOR));
+      r.maxTex=g.getParameter(g.MAX_TEXTURE_SIZE);
+    }catch(e){r.renderer='未知';}
+    r.software=/swiftshader|software|llvmpipe|basic render|warp|softpipe|mesa offscreen|virgl|microsoft basic/i.test(r.renderer);
+    // 探测用的上下文立刻释放，避免占掉移动端本来就少的 WebGL context 名额
+    try{const lc=g.getExtension('WEBGL_lose_context');if(lc)lc.loseContext();}catch(e){}
+  }
+  return r;
+})();
+const GLMODE=QS.has('gl')?QS.get('gl'):'auto';      // 1=强制启用 0=强制关闭 auto=按能力
+const LITE=QS.has('lite')||
+  (CAP.touch&&(CAP.cores<=4||(CAP.mem>0&&CAP.mem<=2)));
+// 地形 shader 只在「确认为硬件 GPU + 非低配」时启用；飞机 GL 负载极小，软件后端也可跑
+const WANT_GL_TERR=GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>0&&!CAP.software&&!LITE&&CAP.cores>=4);
+const WANT_GL_PLANE=GLMODE!=='0'&&CAP.webgl>0&&(GLMODE==='1'||!CAP.software);
+if(LITE)state.quality=.5;
+let ACTIVE_GL_TERR=false,ACTIVE_GL_PLANE=false,GL_REASON='';
+if(AUTO){
+  if(QS.has('plane'))state.plane=clamp(parseInt(QS.get('plane'))||0,0,2);
+  if(QS.has('time')){const t=QS.get('time');if(SKIES[t]){state.time=t;SK=SKIES[t];}}
+  if(QS.has('paint'))state.paint=clamp(parseInt(QS.get('paint'))||0,0,3);
+  if(QS.has('view'))state.view=QS.get('view')==='cockpit'?'cockpit':'chase';
+  if(QS.has('q'))state.quality=clamp(parseFloat(QS.get('q'))||1,.38,1.4);
+}
+
+/* ================= 三维飞机软渲染器 =================
+   真实比例网格 / 后上方追尾相机 / 平滑顶点法线 / Blinn-Phong + 半球环境光
+   + 菲涅尔边缘光 / 可动副翼·升降舵·方向舵 / 可收放起落架 / 旋转螺旋桨
+   局部坐标：x 右、y 上、z 前（机头 +z）                                   */
+const P3D={cache:{}};
+const MATC={
+  body:[236,241,244],stripe:[38,62,78],metal:[172,184,194],glass:[30,58,78],
+  tire:[24,26,28],edge:[220,230,238],panel:[204,212,220],dark:[46,52,58],
+  red:[198,72,56],green:[64,180,112]
+};
+const v3=(x,y,z)=>[x,y,z];
+function hexRGB(h){const n=parseInt(h.slice(1),16);return[(n>>16)&255,(n>>8)&255,n&255];}
+function vAdd(a,b){return[a[0]+b[0],a[1]+b[1],a[2]+b[2]];}
+function vSub(a,b){return[a[0]-b[0],a[1]-b[1],a[2]-b[2]];}
+function vDot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+function vCross(a,b){return[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];}
+function vNorm(a){const l=Math.hypot(a[0],a[1],a[2])||1;return[a[0]/l,a[1]/l,a[2]/l];}
+function vKey(p){return p[0].toFixed(3)+','+p[1].toFixed(3)+','+p[2].toFixed(3);}
+
+function buildMesh(id){
+  const F=[],jet=id==='jet',glider=id==='glider',V=v3;
+  const Q=(a,b,c,d,m,h,g)=>F.push({v:[a,b,c,d],m,h:h||[0,1,0],g:g||''});
+  // ---- 机身：椭圆截面沿纵轴放样
+  const prof=glider?
+    [[-5.2,.06],[-4.6,.16],[-3.6,.26],[-2.2,.32],[-.8,.35],[.6,.34],[2.0,.28],[3.2,.20],[4.2,.10],[4.8,.02]]:
+    jet?
+    [[-5.0,.28],[-4.4,.44],[-3.4,.55],[-2.2,.62],[-.8,.66],[.8,.64],[2.2,.53],[3.2,.39],[4.0,.23],[4.6,.05]]:
+    [[-4.2,.10],[-3.6,.23],[-2.6,.37],[-1.4,.47],[0,.52],[1.4,.50],[2.4,.43],[3.2,.33],[3.8,.19],[4.2,.04]];
+  const SEG=16,ys=jet?.72:.88,xs=jet?1.16:1;
+  const fp=(a,r,z)=>V(Math.cos(a)*r*xs,Math.sin(a)*r*ys,z);
+  for(let i=0;i<prof.length-1;i++)for(let k=0;k<SEG;k++){
+    const a0=k/SEG*TAU,a1=(k+1)/SEG*TAU,am=(a0+a1)*.5,zm=(prof[i][0]+prof[i+1][0])*.5;
+    const z0=prof[i][0],z1=prof[i+1][0],r0=prof[i][1],r1=prof[i+1][1];
+    let m='body';
+    if(Math.abs(Math.sin(am))<.20&&zm>-.9&&zm<2.9)m='stripe';
+    if(Math.sin(am)<-.80&&zm<1.7)m='panel';
+    if(i>=prof.length-2&&!glider)m='metal';
+    Q(fp(a0,r0,z0),fp(a1,r0,z0),fp(a1,r1,z1),fp(a0,r1,z1),m,[Math.cos(am),Math.sin(am),0]);
+  }
+  // ---- 主翼：NACA 厚度分布 + 后掠 + 上反角
+  const span=glider?9.0:(jet?4.7:5.4),sweep=jet?.56:(glider?.09:.07),
+        taper=glider?.30:(jet?.30:.60),cr=glider?1.28:(jet?3.0:1.70),
+        dih=glider?.050:(jet?.010:.052),rootX=glider?.30:(jet?.60:.46),NS=12,NC=7;
+  const thick=(u,c)=>c*.60*(.2969*Math.sqrt(Math.max(u,1e-5))-.126*u-.3516*u*u+.2843*u*u*u-.1015*u*u*u*u);
+  const wp=(side,t,uu,up)=>{
+    const x=rootX+(span-rootX)*t,c=cr*(1-(1-taper)*t);
+    const le=.50-sweep*(x-rootX)-c*.08;
+    return V(side*x,dih*(x-rootX)+(up?1:-1)*thick(uu,c)*.92+.018*Math.sin(uu*Math.PI),le+uu*c);
+  };
+  for(const side of [-1,1])for(let s=0;s<NS;s++)for(let u=0;u<NC;u++){
+    const t0=s/NS,t1=(s+1)/NS,u0=u/NC,u1=(u+1)/NC;
+    const grp=(s>NS*.56&&u>=NC-2)?'ail':'';
+    const m=u===0?'edge':(s>=NS-2?'stripe':'body');
+    Q(wp(side,t0,u0,1),wp(side,t0,u1,1),wp(side,t1,u1,1),wp(side,t1,u0,1),m,[0,1,0],grp);
+    Q(wp(side,t0,u0,0),wp(side,t1,u0,0),wp(side,t1,u1,0),wp(side,t0,u1,0),'panel',[0,-1,0],grp);
+    if(u===0)Q(wp(side,t0,0,0),wp(side,t0,0,1),wp(side,t1,0,1),wp(side,t1,0,0),'edge',[0,0,-1]);
+    if(u===NC-1)Q(wp(side,t0,1,1),wp(side,t0,1,0),wp(side,t1,1,0),wp(side,t1,1,1),'panel',[0,0,1],grp);
+  }
+  for(const side of [-1,1]){
+    Q(wp(side,1,0,0),wp(side,1,1,0),wp(side,1,1,1),wp(side,1,0,1),'edge',[side,0,0]);
+    const p=wp(side,1,.04,1),q=wp(side,1,.17,1);
+    Q(V(p[0],p[1]+.01,p[2]),V(q[0],q[1]+.01,q[2]),
+      V(q[0]+side*.06,q[1]+.05,q[2]),V(p[0]+side*.06,p[1]+.05,p[2]),side>0?'green':'red',[0,1,0]);
+  }
+  // ---- 水平尾翼（后缘为升降舵）
+  const hz=glider?-4.5:(jet?-4.0:-3.4),hs=glider?2.2:(jet?2.5:2.1),hc=glider?.82:(jet?1.5:1.06);
+  for(const side of [-1,1]){
+    const A=V(side*.20,.05,hz),B=V(side*hs,.05+dih*hs,hz-.26),
+          C=V(side*hs,.05+dih*hs,hz+hc*.70),D=V(side*.20,.05,hz+hc);
+    Q(A,B,C,D,'body',[0,1,0],'elev');
+    Q(V(A[0],-.07,A[2]),V(D[0],-.07,D[2]),V(C[0],-.02,C[2]),V(B[0],-.02,B[2]),'panel',[0,-1,0],'elev');
+    Q(V(side*hs,.05+dih*hs,hz+hc*.70),V(side*hs,.05+dih*hs,hz-.26),
+      V(side*hs,-.02+dih*hs,hz-.26),V(side*hs,-.02+dih*hs,hz+hc*.70),'edge',[side,0,0],'elev');
+  }
+  // ---- 垂直尾翼（后段为方向舵）
+  const fh=glider?1.45:(jet?1.85:1.42),fz=glider?-4.6:(jet?-4.1:-3.5),fc=glider?1.15:(jet?2.0:1.35);
+  const fpt=(u,t)=>[.10+t*fh,fz+u*fc-.40*t];
+  for(let s=0;s<4;s++)for(let t=0;t<3;t++){
+    const u0=s/4,u1=(s+1)/4,t0=t/3,t1=(t+1)/3,g=s>=2?'rud':'',m=(s>=3&&jet)?'stripe':'body';
+    const P=(u,tt,x)=>{const q=fpt(u,tt);return V(x,q[0],q[1]);};
+    Q(P(u0,t0,-.055),P(u1,t0,-.055),P(u1,t1,-.038),P(u0,t1,-.038),m,[-1,0,0],g);
+    Q(P(u0,t0,.055),P(u0,t1,.038),P(u1,t1,.038),P(u1,t0,.055),m,[1,0,0],g);
+  }
+  // ---- 座舱盖：半椭球罩 + 框架
+  const c0=glider?.55:(jet?1.05:.10),c1=glider?2.35:(jet?2.95:1.95),
+        cw=glider?.29:(jet?.44:.43),chh=glider?.30:(jet?.40:.38),CS=9,CN=8;
+  const cp=(t,a)=>{
+    const b=Math.pow(Math.sin(Math.PI*(.06+.88*t)),.55);
+    return V(Math.cos(a)*cw*b,.27+Math.sin(a)*chh*b,c0+(c1-c0)*t);
+  };
+  for(let i=0;i<CS;i++)for(let k=0;k<CN;k++){
+    const t0=i/CS,t1=(i+1)/CS,a0=k/CN*Math.PI,a1=(k+1)/CN*Math.PI;
+    Q(cp(t0,a0),cp(t1,a0),cp(t1,a1),cp(t0,a1),'glass',[0,1,0],'glass');
+  }
+  for(const tt of [.30,.66]){
+    const p0=cp(tt,0),p1=cp(tt,Math.PI*.5),p2=cp(tt,Math.PI);
+    Q(V(p0[0]-.02,p0[1],p0[2]),V(p1[0],p1[1]+.012,p1[2]),V(p1[0],p1[1]+.012,p1[2]+.045),V(p0[0]-.02,p0[1],p0[2]+.045),'metal',[0,1,0]);
+    Q(V(p1[0],p1[1]+.012,p1[2]),V(p2[0]+.02,p2[1],p2[2]),V(p2[0]+.02,p2[1],p2[2]+.045),V(p1[0],p1[1]+.012,p1[2]+.045),'metal',[0,1,0]);
+  }
+  // ---- 动力装置
+  if(id==='cessna'){
+    for(let k=0;k<10;k++){
+      const a0=k/10*TAU,a1=(k+1)/10*TAU;
+      Q(V(Math.cos(a0)*.14,Math.sin(a0)*.14,4.02),V(Math.cos(a1)*.14,Math.sin(a1)*.14,4.02),
+        V(Math.cos(a1)*.03,Math.sin(a1)*.03,4.46),V(Math.cos(a0)*.03,Math.sin(a0)*.03,4.46),
+        'metal',[Math.cos(a0),Math.sin(a0),0]);
+    }
+  }
+  if(jet){
+    for(let k=0;k<12;k++){
+      const a0=k/12*TAU,a1=(k+1)/12*TAU;
+      Q(V(Math.cos(a0)*.29,Math.sin(a0)*.29,-4.95),V(Math.cos(a1)*.29,Math.sin(a1)*.29,-4.95),
+        V(Math.cos(a1)*.23,Math.sin(a1)*.23,-5.35),V(Math.cos(a0)*.23,Math.sin(a0)*.23,-5.35),
+        'dark',[Math.cos(a0),Math.sin(a0),0]);
+    }
+    for(const side of [-1,1])for(let k=0;k<8;k++){
+      const a0=k/8*TAU,a1=(k+1)/8*TAU,x=side*2.45;
+      Q(V(x+Math.cos(a0)*.23,Math.sin(a0)*.23-.34,-1.35),V(x+Math.cos(a1)*.23,Math.sin(a1)*.23-.34,-1.35),
+        V(x+Math.cos(a1)*.23,Math.sin(a1)*.23-.34,.95),V(x+Math.cos(a0)*.23,Math.sin(a0)*.23-.34,.95),
+        'panel',[Math.cos(a0),Math.sin(a0),0]);
+    }
+  }
+  // ---- 起落架（支柱 + 八边形机轮）
+  const wheels=glider?[[0,.15]]:[[-1.22,.10],[1.22,.10],[0,2.65]];
+  for(const [wx,wz] of wheels){
+    Q(V(wx-.045,-.28,wz),V(wx+.045,-.28,wz),V(wx+.045,-1.02,wz),V(wx-.045,-1.02,wz),'metal',[0,0,1],'gear');
+    for(let k=0;k<8;k++){
+      const a0=k/8*TAU,a1=(k+1)/8*TAU,R=.29;
+      Q(V(wx+Math.cos(a0)*R,-1.10+Math.sin(a0)*R,wz-.10),V(wx+Math.cos(a1)*R,-1.10+Math.sin(a1)*R,wz-.10),
+        V(wx+Math.cos(a1)*R,-1.10+Math.sin(a1)*R,wz+.10),V(wx+Math.cos(a0)*R,-1.10+Math.sin(a0)*R,wz+.10),
+        'tire',[Math.cos(a0),Math.sin(a0),0],'gear');
+    }
+    const rim=[];for(let k=0;k<8;k++)rim.push(V(wx+Math.cos(k/8*TAU)*.16,-1.10+Math.sin(k/8*TAU)*.16,wz+.105));
+    F.push({v:rim,m:'metal',h:[0,0,1],g:'gear'});
+  }
+  // ---- 平滑顶点法线（消除多边形硬边）
+  const map=new Map();
+  for(const f of F){
+    let n=vNorm(vCross(vSub(f.v[1],f.v[0]),vSub(f.v[2],f.v[0])));
+    if(vDot(n,f.h)<0)n=[-n[0],-n[1],-n[2]];
+    for(const p of f.v){
+      const k=vKey(p);let e=map.get(k);
+      if(!e){e=[0,0,0];map.set(k,e);}
+      e[0]+=n[0];e[1]+=n[1];e[2]+=n[2];
+    }
+  }
+  for(const f of F)f.vn=f.v.map(p=>vNorm(map.get(vKey(p))||[0,1,0]));
+  // 平坦蒙皮用统一亮度（机翼/尾翼本来就是平面，逐面渐变会形成假方格）；
+  // 机身曲面保留顶点渐变以获得圆润的金属过渡。
+  for(const f of F){
+    const h=f.h,y0=f.v[0][1];
+    if(f.m==='glass')f.sf=.72;
+    else if(h[0]===0&&h[1]===1)f.sf=.99;      // 机翼 / 平尾上表面
+    else if(h[0]===0&&h[1]===-1)f.sf=.60;     // 下表面
+    else if(h[2]===-1)f.sf=.86;                // 前缘
+    else if(h[2]===1)f.sf=.74;                 // 后缘
+    else if(Math.abs(h[0])===1&&y0>.05)f.sf=.85; // 垂尾
+    else if(f.m==='tire'||f.m==='dark')f.sf=.44;
+    else f.sf=0;                               // 机身：顶点渐变
+    if(f.g==='ail'||f.g==='elev')f.sf=f.sf*.93;
+    if(f.g==='rud')f.sf=f.sf*.90;
+    // 沿展向的连续渐暗（相邻面差异极小，不会形成方格）
+    if(f.sf>0)f.sf*=(1-clamp(Math.abs(f.v[0][0])/9,0,1)*.11)*(.96+f.v[0][2]*.004);
+  }
+  return F;
+}
+
+function renderPlane3D(c,cw,ch,id,paintIdx,o){
+  o=o||{};
+  let F=P3D.cache[id];if(!F){F=buildMesh(id);P3D.cache[id]=F;}
+  const paint=PAINTS[paintIdx]||PAINTS[0];
+  const COL=Object.assign({},MATC,{body:hexRGB(paint.c),stripe:hexRGB(paint.a)});
+  const az=o.az===undefined?.10:o.az,el=o.el===undefined?.24:o.el,D=o.dist===undefined?11.4:o.dist;
+  const cam=v3(Math.sin(az)*D,1.05+Math.sin(el)*D,-Math.cos(az)*D);
+  const fwd=vNorm(vSub([0,0,.25],cam)),rgt=vNorm(vCross(fwd,[0,1,0])),upv=vCross(rgt,fwd);
+  const rollA=-(o.roll||0)*.55,pitchA=-(o.pitch||0)*.55,yawA=-(o.rudder||0)*.045;
+  const cyw=Math.cos(yawA),syw=Math.sin(yawA),cxp=Math.cos(pitchA),sxp=Math.sin(pitchA),
+        czr=Math.cos(rollA),szr=Math.sin(rollA);
+  const rotP=p=>{
+    const x1=p[0]*cyw+p[2]*syw,z1=-p[0]*syw+p[2]*cyw;
+    const y2=p[1]*cxp-z1*sxp,z2=p[1]*sxp+z1*cxp;
+    return [x1*czr-y2*szr,x1*szr+y2*czr,z2];
+  };
+  const toView=p=>{const d=vSub(p,cam);return[vDot(d,rgt),vDot(d,upv),vDot(d,fwd)];};
+  const sa=.95-(o.yaw||0);
+  const Lv=(()=>{const L=vNorm([Math.sin(sa)*.80,.62,Math.cos(sa)*.80]);return[vDot(L,rgt),vDot(L,upv),vDot(L,fwd)];})();
+  const ail=(o.roll||0)*.24,ele=(o.pitch||0)*.20,rud=(o.rudder||0)*.28,gear=o.gear===undefined?1:o.gear;
+  const def=(p,g)=>{
+    let q=[p[0],p[1],p[2]];
+    if(g==='ail')q[1]+=(q[2]-.35)*ail;
+    else if(g==='elev')q[1]+=(q[2]+3.4)*ele;
+    else if(g==='rud')q[0]+=(q[2]+4.1)*rud;
+    if(g==='gear')q[1]=-.28+(q[1]+.28)*gear;
+    return q;
+  };
+  const F3=Math.min(cw,ch)*(o.focal||.54),oy=(o.cy===undefined?.78:o.cy)*ch;
+  const list=[];
+  for(const face of F){
+    if(face.g==='gear'&&gear<.12)continue;
+    const vv=face.v.map(p=>toView(rotP(def(p,face.g))));
+    if(vv.some(v=>v[2]<.7))continue;
+    const cen=[0,0,0];for(const v of vv)for(let k=0;k<3;k++)cen[k]+=v[k]/vv.length;
+    const Vdir=vNorm([-cen[0],-cen[1],-cen[2]]),H=vNorm(vAdd(Lv,Vdir));
+    const base=COL[face.m]||COL.body,glass=face.m==='glass';
+    let navg=[0,0,0];const br=[];
+    for(let i=0;i<face.vn.length;i++){
+      const rp=rotP(face.vn[i]),vn=vNorm([vDot(rp,rgt),vDot(rp,upv),vDot(rp,fwd)]);
+      navg=vAdd(navg,vn);
+      const d=Math.max(0,vDot(vn,Lv));
+      const sp=Math.pow(Math.max(0,vDot(vn,H)),28)*(glass?1.35:(face.m==='metal'?1.05:.50));
+      const amb=.22+.30*Math.max(0,vn[1]);
+      const fres=Math.pow(1-Math.max(0,vDot(vn,Vdir)),3)*.20;
+      br.push(amb+d*.98+sp+fres);
+    }
+    navg=vNorm(navg);
+    if(vDot(navg,Vdir)<-.03&&!glass)continue;
+    const flat=face.sf>0;
+    if(flat)for(let i=0;i<br.length;i++)br[i]=face.sf;
+    const pts=vv.map(v=>[cw*.5+v[0]*F3/v[2],oy-v[1]*F3/v[2]]);
+    // 顶点微量外扩，用重叠代替描边来消除抗锯齿缝隙（不产生线框感）
+    let mx=0,my=0;for(const q of pts){mx+=q[0];my+=q[1];}mx/=pts.length;my/=pts.length;
+    for(const q of pts){q[0]=mx+(q[0]-mx)*1.022;q[1]=my+(q[1]-my)*1.022;}
+    list.push({pts,br,base,glass,flat,z:cen[2]});
+  }
+  list.sort((a,b)=>b.z-a.z);
+  const colAt=(b,k)=>'rgb('+Math.min(255,b[0]*k|0)+','+Math.min(255,b[1]*k|0)+','+Math.min(255,b[2]*k|0)+')';
+  for(const it of list){
+    c.beginPath();c.moveTo(it.pts[0][0],it.pts[0][1]);
+    for(let i=1;i<it.pts.length;i++)c.lineTo(it.pts[i][0],it.pts[i][1]);
+    c.closePath();
+    let iMin=0,iMax=0;
+    for(let i=1;i<it.br.length;i++){if(it.br[i]<it.br[iMin])iMin=i;if(it.br[i]>it.br[iMax])iMax=i;}
+    const p0=it.pts[iMin],p1=it.pts[iMax];
+    if(it.flat||it.glass){
+      c.fillStyle=colAt(it.base,(it.br[iMin]+it.br[iMax])*.5);
+    }else if(Math.hypot(p1[0]-p0[0],p1[1]-p0[1])>1.5){
+      const g=c.createLinearGradient(p0[0],p0[1],p1[0],p1[1]);
+      g.addColorStop(0,colAt(it.base,it.br[iMin]));g.addColorStop(1,colAt(it.base,it.br[iMax]));
+      c.fillStyle=g;
+    }else c.fillStyle=colAt(it.base,(it.br[iMin]+it.br[iMax])*.5);
+    if(it.glass){
+      c.globalAlpha=.60;c.fill();c.globalAlpha=1;
+      c.strokeStyle='rgba(196,230,246,.16)';c.lineWidth=.4;c.stroke();
+    }else c.fill();
+  }
+  // 螺旋桨 / 加力尾焰
+  const proj=p=>{const v=toView(rotP(p));return[cw*.5+v[0]*F3/v[2],oy-v[1]*F3/v[2],v[2]];};
+  if(id==='cessna'){
+    const n=proj([0,0,4.45]),rad=.70*F3/n[2];
+    c.save();c.translate(n[0],n[1]);
+    c.strokeStyle='rgba(196,220,234,.17)';c.lineWidth=Math.max(1,rad*.11);
+    c.beginPath();c.arc(0,0,rad,0,TAU);c.stroke();
+    const ang=(o.t||0)*29;
+    for(let k=0;k<3;k++){
+      c.save();c.rotate(ang+k*TAU/3);
+      c.fillStyle='rgba(52,64,74,.40)';
+      c.beginPath();c.ellipse(0,-rad*.52,Math.max(.8,rad*.075),rad*.49,0,0,TAU);c.fill();
+      c.restore();
+    }
+    c.restore();
+  }
+  if(id==='jet'&&(o.throttle||0)>.70){
+    const n=proj([0,0,-5.4]),rad=1.15*F3/n[2]*(.55+(o.throttle||0)*.6);
+    const g=c.createRadialGradient(n[0],n[1],0,n[0],n[1],rad);
+    g.addColorStop(0,'rgba(255,236,190,.85)');g.addColorStop(.28,'rgba(255,168,86,.55)');
+    g.addColorStop(.65,'rgba(255,110,60,.20)');g.addColorStop(1,'rgba(255,90,50,0)');
+    c.fillStyle=g;c.beginPath();c.arc(n[0],n[1],rad,0,TAU);c.fill();
+  }
+}
+
+/* ---------------- WebGL 机体：逐像素 Phong + 菲涅尔 ----------------
+   复用同一套程序化网格；软光栅路径保持原样，失败即回退。            */
+let glPlane=null,glPlaneCanvas=null,glPlaneProg=null,glPlaneOK=false,glPlaneBuf=null,glPlaneAttr={},glPlaneUni={};
+let glPStat={n:0,minZ:0,maxZ:0,maxX:0,err:0};
+const PLANE_VS=`attribute vec3 aPos;attribute vec3 aNorm;attribute vec3 aColor;attribute float aMat;
+uniform float uF,uCw,uCh,uOy;
+varying vec3 vN,vC,vV;varying float vM;
+void main(){
+  float iz=1.0/aPos.z;
+  gl_Position=vec4(aPos.x*2.0*uF*iz/uCw,1.0-2.0*uOy+aPos.y*2.0*uF*iz/uCh,
+                   (aPos.z-0.7)/29.3*2.0-1.0,1.0);
+  vN=aNorm;vC=aColor;vM=aMat;vV=normalize(-aPos);
+}`;
+const PLANE_FS=`precision mediump float;
+varying vec3 vN,vC,vV;varying float vM;uniform vec3 uL;
+void main(){
+  vec3 N=normalize(vN),V=normalize(vV),L=normalize(uL),H=normalize(L+V);
+  float d=max(dot(N,L),0.0);
+  float sp=pow(max(dot(N,H),0.0),28.0)*(vM>1.5?1.35:(vM>0.5?1.05:0.50));
+  float amb=.22+.30*max(N.y,0.0);
+  float fres=pow(1.0-max(dot(N,V),0.0),3.0)*.20;
+  vec3 col=clamp(vC*(amb+d*.98+sp+fres),0.0,255.0)/255.0;
+  gl_FragColor=vec4(col,vM>1.5?0.60:1.0);
+}`;
+function initGLPlane(){
+  if(!WANT_GL_PLANE)return false;
+  try{
+    glPlaneCanvas=document.createElement('canvas');
+    const o={alpha:true,depth:true,stencil:false,antialias:true,
+      preserveDrawingBuffer:true,premultipliedAlpha:false,powerPreference:'high-performance'};
+    const g=glPlaneCanvas.getContext('webgl2',o)||glPlaneCanvas.getContext('webgl',o)||
+            glPlaneCanvas.getContext('experimental-webgl',o);
+    if(!g)throw new Error('no context');
+    glPlane=g;
+    const mk=(t,s)=>{const sh=g.createShader(t);g.shaderSource(sh,s);g.compileShader(sh);
+      if(!g.getShaderParameter(sh,g.COMPILE_STATUS))throw new Error(String(g.getShaderInfoLog(sh)).slice(0,160));return sh;};
+    const p=g.createProgram();g.attachShader(p,mk(g.VERTEX_SHADER,PLANE_VS));
+    g.attachShader(p,mk(g.FRAGMENT_SHADER,PLANE_FS));g.linkProgram(p);
+    if(!g.getProgramParameter(p,g.LINK_STATUS))throw new Error(String(g.getProgramInfoLog(p)).slice(0,160));
+    glPlaneProg=p;g.useProgram(p);
+    for(const k of ['aPos','aNorm','aColor','aMat'])glPlaneAttr[k]=g.getAttribLocation(p,k);
+    for(const k of ['uF','uCw','uCh','uOy','uL'])glPlaneUni[k]=g.getUniformLocation(p,k);
+    g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.disable(g.CULL_FACE);
+    glPlaneCanvas.addEventListener('webglcontextlost',e=>{
+      e.preventDefault();glPlaneOK=false;ACTIVE_GL_PLANE=false;
+      GL_REASON='plane-context-lost';toast('机体 GPU 上下文丢失，已回退软光栅');
+    });
+    glPlaneOK=true;ACTIVE_GL_PLANE=true;return true;
+  }catch(e){
+    GL_REASON='plane-init-fail:'+String(e.message||e).slice(0,90);
+    glPlaneOK=false;ACTIVE_GL_PLANE=false;
+    try{const lc=glPlane&&glPlane.getExtension('WEBGL_lose_context');if(lc)lc.loseContext();}catch(_){}
+    glPlane=null;return false;
+  }
+}
+function drawPlaneGL(c,cw,ch,id,paintIdx,o){
+  const g=glPlane;if(!g||!glPlaneOK||!ACTIVE_GL_PLANE)return false;
+  try{
+    if(glPlaneCanvas.width!==cw||glPlaneCanvas.height!==ch){
+      glPlaneCanvas.width=cw;glPlaneCanvas.height=ch;
+    }
+    g.viewport(0,0,cw,ch);g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
+    let F=P3D.cache[id];if(!F){F=buildMesh(id);P3D.cache[id]=F;}
+    const paint=PAINTS[paintIdx]||PAINTS[0];
+    const COL=Object.assign({},MATC,{body:hexRGB(paint.c),stripe:hexRGB(paint.a)});
+    const az=o.az===undefined?.10:o.az,el=o.el===undefined?.24:o.el,D=o.dist===undefined?11.4:o.dist;
+    const cam=v3(Math.sin(az)*D,1.05+Math.sin(el)*D,-Math.cos(az)*D);
+    const fwd=vNorm(vSub([0,0,.25],cam)),rgt=vNorm(vCross(fwd,[0,1,0])),upv=vCross(rgt,fwd);
+    const rollA=-(o.roll||0)*.55,pitchA=-(o.pitch||0)*.55,yawA=-(o.rudder||0)*.045;
+    const cyw=Math.cos(yawA),syw=Math.sin(yawA),cxp=Math.cos(pitchA),sxp=Math.sin(pitchA),
+          czr=Math.cos(rollA),szr=Math.sin(rollA);
+    const rotP=p=>{
+      const x1=p[0]*cyw+p[2]*syw,z1=-p[0]*syw+p[2]*cyw;
+      const y2=p[1]*cxp-z1*sxp,z2=p[1]*sxp+z1*cxp;
+      return [x1*czr-y2*szr,x1*szr+y2*czr,z2];
+    };
+    const toView=p=>{const d=vSub(p,cam);return[vDot(d,rgt),vDot(d,upv),vDot(d,fwd)];};
+    const toDir=p=>[vDot(p,rgt),vDot(p,upv),vDot(p,fwd)];
+    const sa=.95-(o.yaw||0);
+    const Lv=vNorm(toDir(vNorm([Math.sin(sa)*.80,.62,Math.cos(sa)*.80])));
+    const ail=(o.roll||0)*.24,ele=(o.pitch||0)*.20,rud=(o.rudder||0)*.28,gear=o.gear===undefined?1:o.gear;
+    const def=(p,gr)=>{
+      let q=[p[0],p[1],p[2]];
+      if(gr==='ail')q[1]+=(q[2]-.35)*ail;
+      else if(gr==='elev')q[1]+=(q[2]+3.4)*ele;
+      else if(gr==='rud')q[0]+=(q[2]+4.1)*rud;
+      if(gr==='gear')q[1]=-.28+(q[1]+.28)*gear;
+      return q;
+    };
+    const F3=Math.min(cw,ch)*(o.focal||.54),oy=(o.cy===undefined?.78:o.cy)*ch;
+    const opaque=[],glass=[];
+    const idx=[0,1,2,0,2,3];
+    for(const face of F){
+      if(face.g==='gear'&&gear<.12)continue;
+      const vv=face.v.map(p=>toView(rotP(def(p,face.g))));
+      if(vv.some(v=>v[2]<.7))continue;
+      const isGlass=face.m==='glass';
+      const base=COL[face.m]||COL.body;
+      const mat=isGlass?2:(face.m==='metal'?1:0);
+      const arr=isGlass?glass:opaque;
+      for(const ii of idx){
+        const v=vv[ii],n=toDir(rotP(face.vn[ii]));
+        arr.push(v[0],v[1],v[2],n[0],n[1],n[2],base[0],base[1],base[2],mat);
+      }
+    }
+    g.useProgram(glPlaneProg);
+    g.uniform1f(glPlaneUni.uF,F3);g.uniform1f(glPlaneUni.uCw,cw);
+    g.uniform1f(glPlaneUni.uCh,ch);g.uniform1f(glPlaneUni.uOy,oy/ch);
+    g.uniform3f(glPlaneUni.uL,Lv[0],Lv[1],Lv[2]);
+    const stride=10*4;
+    const draw=(arr,alpha)=>{
+      if(!arr.length)return;
+      const data=new Float32Array(arr);
+      g.bindBuffer(g.ARRAY_BUFFER,glPlaneBuf||(glPlaneBuf=g.createBuffer()));
+      g.bufferData(g.ARRAY_BUFFER,data,g.DYNAMIC_DRAW);
+      for(const [key,size,off] of [['aPos',3,0],['aNorm',3,3],['aColor',3,6],['aMat',1,9]]){
+        const loc=glPlaneAttr[key];if(loc<0)continue;
+        g.enableVertexAttribArray(loc);g.vertexAttribPointer(loc,size,g.FLOAT,false,stride,off*4);
+      }
+      if(alpha){g.enable(g.BLEND);g.blendFunc(g.SRC_ALPHA,g.ONE_MINUS_SRC_ALPHA);g.depthMask(false);}
+      else{g.disable(g.BLEND);g.depthMask(true);}
+      g.drawArrays(g.TRIANGLES,0,arr.length/10);
+      g.depthMask(true);g.disable(g.BLEND);
+    };
+    draw(opaque,false);draw(glass,true);
+    if(AUTO&&o.cy>.7){
+      let mn=1e9,mx=-1e9,ax=0;
+      for(let i=0;i<opaque.length;i+=10){mn=Math.min(mn,opaque[i+2]);mx=Math.max(mx,opaque[i+2]);ax=Math.max(ax,Math.abs(opaque[i]));}
+      glPStat={n:opaque.length/10,minZ:mn,maxZ:mx,maxX:ax,err:g.getError()};
+    }
+    c.drawImage(glPlaneCanvas,0,0,cw,ch);
+    // 螺旋桨 / 尾焰仍用 2D 绘制，避免透明混合顺序问题
+    const proj=p=>{const v=toView(rotP(p));return[cw*.5+v[0]*F3/v[2],oy-v[1]*F3/v[2],v[2]];};
+    if(id==='cessna'){
+      const n=proj([0,0,4.45]),rad=.70*F3/n[2];
+      c.save();c.translate(n[0],n[1]);
+      c.strokeStyle='rgba(196,220,234,.17)';c.lineWidth=Math.max(1,rad*.11);
+      c.beginPath();c.arc(0,0,rad,0,TAU);c.stroke();
+      const ang=(o.t||0)*29;
+      for(let k=0;k<3;k++){
+        c.save();c.rotate(ang+k*TAU/3);c.fillStyle='rgba(52,64,74,.40)';
+        c.beginPath();c.ellipse(0,-rad*.52,Math.max(.8,rad*.075),rad*.49,0,0,TAU);c.fill();c.restore();
+      }
+      c.restore();
+    }
+    if(id==='jet'&&(o.throttle||0)>.70){
+      const n=proj([0,0,-5.4]),rad=1.15*F3/n[2]*(.55+(o.throttle||0)*.6);
+      const gg=c.createRadialGradient(n[0],n[1],0,n[0],n[1],rad);
+      gg.addColorStop(0,'rgba(255,236,190,.85)');gg.addColorStop(.28,'rgba(255,168,86,.55)');
+      gg.addColorStop(.65,'rgba(255,110,60,.20)');gg.addColorStop(1,'rgba(255,90,50,0)');
+      c.fillStyle=gg;c.beginPath();c.arc(n[0],n[1],rad,0,TAU);c.fill();
+    }
+    return true;
+  }catch(e){
+    ACTIVE_GL_PLANE=false;glPlaneOK=false;GL_REASON='plane-draw-fail:'+String(e.message||e).slice(0,80);
+    return false;
+  }
+}
+
+/* ---------------- 音频 ---------------- */
+const AudioSys={ctx:null,eng:null,engGain:null,wind:null,windGain:null,filter:null,ready:false,
+  init(){
+    if(this.ready)return;
+    try{
+      const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+      const a=new AC();this.ctx=a;
+      const o=a.createOscillator(),g=a.createGain(),f=a.createBiquadFilter();
+      o.type='sawtooth';o.frequency.value=70;f.type='lowpass';f.frequency.value=340;g.gain.value=0;
+      o.connect(f);f.connect(g);g.connect(a.destination);o.start();
+      this.eng=o;this.engGain=g;this.filter=f;
+      const len=a.sampleRate*2,buf=a.createBuffer(1,len,a.sampleRate),d=buf.getChannelData(0);
+      for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*.5;
+      const src=a.createBufferSource(),wg=a.createGain(),wf=a.createBiquadFilter();
+      src.buffer=buf;src.loop=true;wf.type='bandpass';wf.frequency.value=620;wf.Q.value=.55;wg.gain.value=0;
+      src.connect(wf);wf.connect(wg);wg.connect(a.destination);src.start();
+      this.wind=src;this.windGain=wg;
+      this.ready=true;
+    }catch(e){}
+  },
+  resume(){if(this.ctx&&this.ctx.state==='suspended')this.ctx.resume();},
+  beep(freq,dur,vol){
+    if(!this.ready||!state.sound)return;const a=this.ctx;
+    const o=a.createOscillator(),g=a.createGain();o.type='square';o.frequency.value=freq;
+    g.gain.setValueAtTime(0,a.currentTime);g.gain.linearRampToValueAtTime(vol,a.currentTime,.01);
+    g.gain.exponentialRampToValueAtTime(.0001,a.currentTime+dur);
+    o.connect(g);g.connect(a.destination);o.start();o.stop(a.currentTime+dur+.02);
+  },
+  update(p,sp,th){
+    if(!this.ready)return;const t=this.ctx.currentTime;
+    const glide=p.id==='glider';
+    this.engGain.gain.setTargetAtTime(state.sound?(glide?.004:.020+th*.055):0,t,.12);
+    this.eng.frequency.setTargetAtTime(glide?54:(52+sp*.55+th*36),t,.15);
+    this.filter.frequency.setTargetAtTime(glide?180:(260+sp*2.8+th*420),t,.15);
+    this.windGain.gain.setTargetAtTime(state.sound?clamp(sp/300,0,1)*.085:0,t,.18);
+  }
+};
+
+/* ---------------- 输入 ---------------- */
+const keys=new Set();
+const input={pitch:0,roll:0,rudder:0,thrDelta:0};
+let mouseDown=false,mouseX=0,mouseY=0,mPitch=0,mRoll=0;
+addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase();
+  if(['arrowup','arrowdown','arrowleft','arrowright',' ','tab'].includes(k))e.preventDefault();
+  keys.add(k);
+  if(k==='v')toggleView();
+  if(k==='p'||k==='escape')togglePause();
+  if(k==='r'&&state.mode==='fly')resetFlight();
+  if(k==='f'&&state.mode==='fly'){state.flap=state.flap?0:1;toast(state.flap?'襟翼放下 · FLAPS DOWN':'襟翼收起 · FLAPS UP');AudioSys.beep(420,.07,.05);}
+  if(k==='g'&&state.mode==='fly'){state.gear=state.gear?0:1;toast(state.gear?'起落架放下 · GEAR DOWN':'起落架收起 · GEAR UP');AudioSys.beep(300,.10,.05);}
+  if(k==='m'){state.sound=!state.sound;toast(state.sound?'音效开启':'音效关闭');}
+});
+addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));
+canvas.addEventListener('pointerdown',e=>{if(state.mode!=='fly')return;mouseDown=true;mouseX=e.clientX;mouseY=e.clientY;});
+addEventListener('pointerup',()=>{mouseDown=false;mPitch=0;mRoll=0;});
+addEventListener('pointermove',e=>{
+  if(!mouseDown||state.mode!=='fly')return;
+  mRoll=clamp((e.clientX-mouseX)/120,-1,1);
+  mPitch=clamp((e.clientY-mouseY)/120,-1,1);
+});
+canvas.addEventListener('wheel',e=>{if(state.mode!=='fly')return;e.preventDefault();state.throttle=clamp(state.throttle-Math.sign(e.deltaY)*.05,0,1);},{passive:false});
+
+// 触摸摇杆 / 油门
+let stickId=null,stickCx=0,stickCy=0,stickVal={x:0,y:0};
+const stickEl=$('#stick'),knob=$('#stick .knob');
+stickEl.addEventListener('pointerdown',e=>{stickId=e.pointerId;const r=stickEl.getBoundingClientRect();stickCx=r.left+r.width/2;stickCy=r.top+r.height/2;if(stickEl.setPointerCapture)try{stickEl.setPointerCapture(e.pointerId);}catch(_){}});
+stickEl.addEventListener('pointermove',e=>{
+  if(e.pointerId!==stickId)return;
+  const dx=e.clientX-stickCx,dy=e.clientY-stickCy,r=stickEl.clientWidth*.36;
+  const len=Math.hypot(dx,dy),k=len>r?r/len:1;
+  const vx=dx*k,vy=dy*k;
+  knob.style.transform=`translate(${vx}px,${vy}px)`;
+  stickVal.x=clamp(vx/r,-1,1);stickVal.y=clamp(vy/r,-1,1);
+});
+function endStick(e){if(e.pointerId!==stickId)return;stickId=null;stickVal.x=0;stickVal.y=0;knob.style.transform='translate(0,0)';}
+stickEl.addEventListener('pointerup',endStick);stickEl.addEventListener('pointercancel',endStick);
+const thrEl=$('#thr');
+function setThr(e){
+  const r=thrEl.getBoundingClientRect(),t=clamp(1-(e.clientY-r.top)/r.height,0,1);
+  state.throttle=t;$('#thr .fill').style.height=(t*100)+'%';$('#thr .val').textContent=Math.round(t*100)+'%';
+}
+thrEl.addEventListener('pointerdown',e=>{if(thrEl.setPointerCapture)try{thrEl.setPointerCapture(e.pointerId);}catch(_){}setThr(e);});
+thrEl.addEventListener('pointermove',e=>{if(!thrEl.hasPointerCapture||thrEl.hasPointerCapture(e.pointerId))setThr(e);});
+$('#touch').addEventListener('click',e=>{
+  const a=e.target.dataset.act;
+  if(a==='view')toggleView();
+  if(a==='pause')togglePause();
+  if(a==='flap'){state.flap=state.flap?0:1;toast(state.flap?'襟翼放下':'襟翼收起');}
+  if(a==='gear'){state.gear=state.gear?0:1;toast(state.gear?'起落架放下':'起落架收起');}
+});
+
+/* 老 WebView（部分学习机）没有 Pointer Events：用 touch 事件映射到同一套输入状态 */
+if(!CAP.pe){
+  const tp=e=>e.touches[0]||e.changedTouches[0]||null;
+  canvas.addEventListener('touchstart',e=>{
+    if(state.mode!=='fly')return;const t=tp(e);if(!t)return;
+    mouseDown=true;mouseX=t.clientX;mouseY=t.clientY;e.preventDefault();
+  },{passive:false});
+  addEventListener('touchmove',e=>{
+    if(!mouseDown)return;const t=tp(e);if(!t)return;
+    mRoll=clamp((t.clientX-mouseX)/120,-1,1);mPitch=clamp((t.clientY-mouseY)/120,-1,1);
+  },{passive:false});
+  const endMouse=()=>{mouseDown=false;mPitch=0;mRoll=0;};
+  addEventListener('touchend',endMouse);addEventListener('touchcancel',endMouse);
+  const moveStick=t=>{
+    const r=stickEl.getBoundingClientRect(),dx=t.clientX-(r.left+r.width/2),dy=t.clientY-(r.top+r.height/2);
+    const rad=stickEl.clientWidth*.36,len=Math.hypot(dx,dy),k=len>rad?rad/len:1,vx=dx*k,vy=dy*k;
+    knob.style.transform=`translate(${vx}px,${vy}px)`;
+    stickVal.x=clamp(vx/rad,-1,1);stickVal.y=clamp(vy/rad,-1,1);
+  };
+  stickEl.addEventListener('touchstart',e=>{const t=tp(e);if(!t)return;stickId=1;moveStick(t);e.preventDefault();},{passive:false});
+  stickEl.addEventListener('touchmove',e=>{const t=tp(e);if(stickId!==null&&t){moveStick(t);e.preventDefault();}},{passive:false});
+  const endStickT=()=>{stickId=null;stickVal.x=0;stickVal.y=0;knob.style.transform='translate(0,0)';};
+  stickEl.addEventListener('touchend',endStickT);stickEl.addEventListener('touchcancel',endStickT);
+  const thrTouch=e=>{const t=tp(e);if(t)setThr(t);e.preventDefault();};
+  thrEl.addEventListener('touchstart',thrTouch,{passive:false});
+  thrEl.addEventListener('touchmove',thrTouch,{passive:false});
+}
+
+function readInput(){
+  let pit=0,rol=0,rud=0,thr=0;
+  if(keys.has('w')||keys.has('arrowup'))pit-=1;
+  if(keys.has('s')||keys.has('arrowdown'))pit+=1;
+  if(keys.has('a')||keys.has('arrowleft'))rol-=1;
+  if(keys.has('d')||keys.has('arrowright'))rol+=1;
+  if(keys.has('q'))rud-=1;if(keys.has('e'))rud+=1;
+  if(keys.has('shift'))thr+=1;if(keys.has('control'))thr-=1;
+  if(mouseDown){pit+=mPitch;rol+=mRoll;}
+  if(stickId!==null){pit+=stickVal.y;rol+=stickVal.x;}
+  input.pitch=clamp(pit,-1,1);input.roll=clamp(rol,-1,1);input.rudder=rud;input.thrDelta=thr;
+}
+
+/* ---------------- 飞行物理 ---------------- */
+function resetFlight(){
+  const p=PLANES[state.plane];
+  state.x=START.x;state.z=START.z;
+  state.y=sampleH(state.x,state.z)+278;
+  state.yaw=START.yaw;state.pitch=-.045;state.roll=0;state.speed=p.cruise;
+  state.throttle=p.id==='glider'?.1:.62;state.vy=0;state.crashed=false;state.stall=false;
+  state.aoa=0;state.gforce=1;state.fpa=0;state.slip=0;state.flap=0;state.gear=0;
+  $('#thr .fill').style.height=(state.throttle*100)+'%';$('#thr .val').textContent=Math.round(state.throttle*100)+'%';
+}
+function update(dt){
+  readInput();
+  if(state.mode==='menu'){
+    // 选机界面背景：自动驾驶缓慢盘旋
+    state.autoT+=dt;state.yaw+=dt*.085;
+    state.roll=lerp(state.roll,-.13,.02);state.pitch=Math.sin(state.autoT*.25)*.035;
+    state.x+=Math.sin(state.yaw)*52*dt;state.z+=Math.cos(state.yaw)*52*dt;
+    state.y=lerp(state.y,sampleH(state.x,state.z)+285,dt*.7);
+    state.speed=52;state.throttle=.55;
+    AudioSys.update(PLANES[state.plane],52,.55);
+    return;
+  }
+  if(state.mode!=='fly')return;
+  const p=PLANES[state.plane],t=performance.now()*.001;
+  state.throttle=clamp(state.throttle+input.thrDelta*dt*.42,0,1);
+  $('#thr .fill').style.height=(state.throttle*100)+'%';$('#thr .val').textContent=Math.round(state.throttle*100)+'%';
+  // ---- 姿态：滚转自动回中，俯仰带阻尼
+  const tgtRoll=input.roll*p.roll*1.02;
+  state.roll=lerp(state.roll,tgtRoll,1-Math.exp(-dt*3.0));
+  const tgtPitch=input.pitch*p.pitch*.46;
+  state.pitch=lerp(state.pitch,tgtPitch,1-Math.exp(-dt*2.3));
+  // ---- 攻角 / 升力系数 / 失速
+  state.aoa=clamp(state.pitch-state.fpa,-.28,.46);
+  const acrit=.235+state.flap*.045;
+  state.stall=state.aoa>acrit||state.speed<p.min;
+  let clGain=1+state.aoa*4.3+state.flap*.34;
+  if(state.stall)clGain*=.34;
+  const liftRatio=clamp((state.speed*state.speed)/(p.cruise*p.cruise)*clGain,0,2.35);
+  state.gforce=lerp(state.gforce,liftRatio,1-Math.exp(-dt*2.2));
+  const targetFpa=Math.asin(clamp((liftRatio-1)*.72+Math.sin(state.pitch)*.34,-.62,.62));
+  state.fpa=lerp(state.fpa,targetFpa,1-Math.exp(-dt*1.7));
+  state.vy=state.speed*Math.sin(state.fpa);
+  if(state.stall)state.pitch=lerp(state.pitch,state.fpa-.14,1-Math.exp(-dt*1.3));
+  // ---- 协调转弯 / 侧滑
+  const turn=Math.sin(state.roll)*p.turn*(72/Math.max(38,state.speed))*clamp(state.gforce,.35,1.8);
+  state.slip=lerp(state.slip,input.rudder*.7-Math.sin(state.roll)*.22,1-Math.exp(-dt*2.5));
+  state.yaw+=(turn+input.rudder*.13+state.slip*.055)*dt;
+  // ---- 推力 / 阻力（诱导阻力、襟翼、起落架、爬升重力）
+  const thrust=p.thrust*state.throttle;
+  let drag=p.drag*state.speed*state.speed;
+  drag+=Math.abs(state.aoa)*38+state.flap*.0018*state.speed*state.speed+state.gear*.0010*state.speed*state.speed;
+  const grav=Math.sin(state.fpa)*13.5;
+  let acc=(thrust-drag-grav)/p.mass;
+  if(p.id==='glider')acc=(-drag*.40-grav*1.32)/p.mass;
+  state.speed=clamp(state.speed+acc*dt,p.min*.55,p.max*1.16);
+  // ---- 高度 / 位置
+  state.y+=state.vy*dt;
+  state.x=(state.x+Math.sin(state.yaw)*state.speed*dt+WORLD)%WORLD;
+  state.z=(state.z+Math.cos(state.yaw)*state.speed*dt+WORLD)%WORLD;
+  const g=sampleH(state.x,state.z),agl=state.y-g;
+  state.nearGround=agl<80&&state.vy<0;
+  state.turb=Math.sin(t*3.1)*(.004+(state.nearGround?.010:0)+Math.abs(state.gforce-1)*.008);
+  if(agl<9){
+    state.y=g+9;
+    if(state.vy<-7){state.crashed=true;AudioSys.beep(180,.3,.12);resetFlight();toast('触地 · 已自动复位');}
+  }
+  $('#warn').style.opacity=(state.nearGround||state.stall)?'1':'0';
+  $('#warn').textContent=state.stall?'失　速　·　STALL':'拉　起　·　PULL UP';
+  state.timeAcc+=dt;
+  if((state.stall||state.nearGround)&&state.timeAcc>.62){state.timeAcc=0;AudioSys.beep(state.stall?660:880,.10,.055);}
+  AudioSys.update(p,state.speed,state.throttle);
+}
+
+/* ================= WebGL 地形渲染后端 =================
+   高度场（16bit 打包）+ 地表色打包成 1024² 可平铺纹理，片元着色器逐像素
+   做 heightfield raymarch；alpha 通道回传命中深度，一次 readPixels 同时
+   得到颜色与地物遮挡深度。失败 / 上下文丢失 / 帧率过低一律回退 Canvas 2D。 */
+let glTerr=null,glTerrCanvas=null,glTerrProg=null,glTerrBuf=null,glTerrOK=false;
+let texH=null,texC=null,U={},glMaxH=1000,glSteps=112,glLowT=0,glQuad=null;
+let glStat={hit:0,total:0,err:0,first:[0,0,0,0],mid:[0,0,0,0],maxH:0,steps:0};
+const TERR_VS=`attribute vec2 aPos;varying vec2 vUV;
+void main(){vUV=aPos*.5+.5;gl_Position=vec4(aPos,0.,1.);}`;
+const TERR_FS=`
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 vUV;
+uniform sampler2D uH,uC;
+uniform vec2 uCam,uDir;
+uniform float uAlt,uFocal,uHorizon,uRW,uRH,uZFar,uSteps,uMaxH;
+uniform vec3 uFog,uSun,uTint;
+const float GRID=1024.0, CELL=7.0;
+vec2 uvAt(vec2 w){return (w/CELL+0.5)/GRID;}
+float heightAt(vec2 w){vec4 t=texture2D(uH,uvAt(w));return (t.r*65280.0+t.g*255.0)/16.0;}
+vec3 colorAt(vec2 w){return texture2D(uC,uvAt(w)).rgb*255.0;}
+float waterAt(vec2 w){return texture2D(uH,uvAt(w)).b;}
+void main(){
+  float sx=vUV.x*uRW, py=(1.0-vUV.y)*uRH;
+  float rx=(sx+0.5-uRW*0.5)/uFocal;
+  vec2 dir=vec2(uDir.x+uDir.y*rx,uDir.y-uDir.x*rx);
+  float sunFacing=max(0.0,(dir.x*0.68+dir.y*0.73)/length(dir));
+  vec3 fog=mix(uFog,uSun,pow(sunFacing,3.0)*0.40);
+  float z=1.2,prevZ=1.2,hitZ=0.0;
+  vec2 hitW=vec2(0.0);
+  bool hit=false;
+  for(int i=0;i<128;i++){
+    if(float(i)>=uSteps)break;
+    vec2 wp=uCam+dir*z;
+    float rayY=uAlt-(py-uHorizon)*z/uFocal;
+    if(rayY>uMaxH)break;                 // 视线已高于全地形最高点，不可能再命中
+    float h=heightAt(wp);
+    if(h>rayY){
+      float lo=prevZ,hi=z;               // 二分细化交点，消除台阶
+      for(int k=0;k<3;k++){
+        float mid=(lo+hi)*0.5;
+        float mh=heightAt(uCam+dir*mid);
+        float my=uAlt-(py-uHorizon)*mid/uFocal;
+        if(mh>my)hi=mid;else lo=mid;
+      }
+      hitZ=hi;hitW=uCam+dir*hi;hit=true;break;
+    }
+    prevZ=z;
+    z+=1.6+z*0.040;
+    if(z>uZFar)break;
+  }
+  if(!hit){gl_FragColor=vec4(0.0);return;}
+  vec3 col=colorAt(hitW)*uTint;
+  float f=clamp(hitZ/2050.0,0.0,1.0);
+  float ff=f*f*(3.0-2.0*f)*0.82;
+  float sp=pow(sunFacing,9.0)*78.0*(1.0-ff)*waterAt(hitW);
+  col+=vec3(sp,sp*0.94,sp*0.78);
+  col=mix(col,fog,ff);
+  float dh=fract(sin(dot(vec2(sx,py),vec2(12.9898,78.233)))*43758.5453);
+  col=clamp(col+(dh-0.5)*1.1,0.0,255.0)/255.0;
+  gl_FragColor=vec4(col,clamp(hitZ/uZFar,0.004,1.0));
+}`;
+function glCompile(g,type,src){
+  const s=g.createShader(type);g.shaderSource(s,src);g.compileShader(s);
+  if(!g.getShaderParameter(s,g.COMPILE_STATUS))throw new Error(String(g.getShaderInfoLog(s)).slice(0,160));
+  return s;
+}
+function resizeGL(){
+  if(!glTerr||!glTerrCanvas)return;
+  if(glTerrCanvas.width!==RW||glTerrCanvas.height!==RH){
+    glTerrCanvas.width=RW;glTerrCanvas.height=RH;
+    glTerrBuf=new Uint8Array(RW*RH*4);
+  }
+  glTerr.viewport(0,0,RW,RH);
+}
+function initGLTerr(){
+  if(!WANT_GL_TERR)return false;
+  try{
+    glTerrCanvas=document.createElement('canvas');
+    const o={alpha:true,depth:false,stencil:false,antialias:false,
+      preserveDrawingBuffer:true,premultipliedAlpha:false,powerPreference:'high-performance'};
+    const g=glTerrCanvas.getContext('webgl2',o)||glTerrCanvas.getContext('webgl',o)||
+            glTerrCanvas.getContext('experimental-webgl',o);
+    if(!g)throw new Error('no context');
+    const hp=g.getShaderPrecisionFormat(g.FRAGMENT_SHADER,g.HIGH_FLOAT);
+    if(!hp||!hp.precision)throw new Error('no highp');
+    if(g.getParameter(g.MAX_TEXTURE_SIZE)<GRID)throw new Error('max texture too small');
+    glTerr=g;
+    const p=g.createProgram();
+    g.attachShader(p,glCompile(g,g.VERTEX_SHADER,TERR_VS));
+    g.attachShader(p,glCompile(g,g.FRAGMENT_SHADER,TERR_FS));
+    g.linkProgram(p);
+    if(!g.getProgramParameter(p,g.LINK_STATUS))throw new Error(String(g.getProgramInfoLog(p)).slice(0,160));
+    glTerrProg=p;g.useProgram(p);
+    glQuad=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,glQuad);
+    g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),g.STATIC_DRAW);
+    const al=g.getAttribLocation(p,'aPos');g.enableVertexAttribArray(al);g.vertexAttribPointer(al,2,g.FLOAT,false,0,0);
+    for(const k of ['uH','uC','uCam','uDir','uAlt','uFocal','uHorizon','uRW','uRH','uZFar','uSteps','uMaxH','uFog','uSun','uTint'])
+      U[k]=g.getUniformLocation(p,k);
+    const N=GRID*GRID,hd=new Uint8Array(N*4),cd=new Uint8Array(N*4);
+    let mx=0;
+    for(let n=0;n<N;n++){
+      const h=HM[n];if(h>mx)mx=h;
+      const q=Math.min(65535,Math.round(h*16));
+      hd[n*4]=q>>8;hd[n*4+1]=q&255;hd[n*4+2]=WATER[n]?255:0;hd[n*4+3]=255;
+      cd[n*4]=CR[n];cd[n*4+1]=CG[n];cd[n*4+2]=CB[n];cd[n*4+3]=255;
+    }
+    glMaxH=mx+60;
+    const mk=data=>{
+      const t=g.createTexture();g.bindTexture(g.TEXTURE_2D,t);
+      g.texImage2D(g.TEXTURE_2D,0,g.RGBA,GRID,GRID,0,g.RGBA,g.UNSIGNED_BYTE,data);
+      g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.REPEAT);
+      g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.REPEAT);
+      g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);
+      g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.LINEAR);
+      return t;
+    };
+    texH=mk(hd);texC=mk(cd);
+    g.disable(g.BLEND);g.disable(g.DEPTH_TEST);g.disable(g.DITHER);
+    glSteps=QS.has('gs')?clamp(parseInt(QS.get('gs'))||112,24,128):112;
+    glTerrCanvas.addEventListener('webglcontextlost',e=>{
+      e.preventDefault();glTerrOK=false;ACTIVE_GL_TERR=false;GL_REASON='context-lost';
+      toast('GPU 上下文丢失，已回退 Canvas 2D');
+    });
+    resizeGL();
+    glTerrOK=true;ACTIVE_GL_TERR=true;GL_REASON='';
+    return true;
+  }catch(e){
+    GL_REASON='gl-init-fail:'+String(e.message||e).slice(0,90);
+    glTerrOK=false;ACTIVE_GL_TERR=false;
+    try{const lc=glTerr&&glTerr.getExtension('WEBGL_lose_context');if(lc)lc.loseContext();}catch(_){}
+    glTerr=null;return false;
+  }
+}
+function renderTerrainGL(){
+  const g=glTerr;if(!g||!glTerrOK)return false;
+  const horizon=RH*.5+Math.tan(state.pitch)*focalOff;
+  g.useProgram(glTerrProg);
+  g.viewport(0,0,RW,RH);
+  g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT);
+  g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,texH);g.uniform1i(U.uH,0);
+  g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,texC);g.uniform1i(U.uC,1);
+  g.uniform2f(U.uCam,state.x,state.z);
+  g.uniform2f(U.uDir,Math.sin(state.yaw),Math.cos(state.yaw));
+  g.uniform1f(U.uAlt,state.y);g.uniform1f(U.uFocal,focalOff);
+  g.uniform1f(U.uHorizon,horizon);g.uniform1f(U.uRW,RW);g.uniform1f(U.uRH,RH);
+  g.uniform1f(U.uZFar,ZFAR);g.uniform1f(U.uSteps,glSteps);g.uniform1f(U.uMaxH,glMaxH);
+  g.uniform3f(U.uFog,SK.fog[0],SK.fog[1],SK.fog[2]);
+  g.uniform3f(U.uSun,SK.sun[0],SK.sun[1],SK.sun[2]);
+  g.uniform3f(U.uTint,SK.tint[0],SK.tint[1],SK.tint[2]);
+  g.drawArrays(g.TRIANGLE_STRIP,0,4);
+  g.readPixels(0,0,RW,RH,g.RGBA,g.UNSIGNED_BYTE,glTerrBuf);
+  if(AUTO){
+    let hits=0;for(let i=3;i<glTerrBuf.length;i+=4)if(glTerrBuf[i])hits++;
+    const mi=((RH>>1)*RW+(RW>>1))*4;
+    glStat={hit:hits,total:RW*RH,err:g.getError(),
+      first:[glTerrBuf[0],glTerrBuf[1],glTerrBuf[2],glTerrBuf[3]],
+      mid:[glTerrBuf[mi],glTerrBuf[mi+1],glTerrBuf[mi+2],glTerrBuf[mi+3]],
+      maxH:glMaxH,steps:glSteps};
+  }
+  // readPixels 自下而上，画布自上而下：翻转的同时写颜色与遮挡深度
+  const buf=terrU32,db=depthBuf,src=glTerrBuf;
+  for(let r=0;r<RH;r++){
+    const so=r*RW*4,dy=(RH-1-r)*RW;
+    for(let x=0;x<RW;x++){
+      const o=so+x*4,a=src[o+3],i=dy+x;
+      if(a===0){buf[i]=0;db[i]=0;}
+      else{buf[i]=(255<<24)|(src[o+2]<<16)|(src[o+1]<<8)|src[o];db[i]=a*ZFAR/255;}
+    }
+  }
+  offCtx.putImageData(terrImg,0,0);
+  drawObjects(horizon,focalOff,state.y,Math.sin(state.yaw),Math.cos(state.yaw));
+  return true;
+}
+function glGuard(){
+  if(!ACTIVE_GL_TERR||AUTO||state.mode!=='fly')return;
+  if(state.fps<16){glLowT+=.5;if(glLowT>4){ACTIVE_GL_TERR=false;GL_REASON='gl-slow-fallback';toast('GPU 渲染偏慢，已回退 Canvas 2D');}}
+  else glLowT=0;
+}
+
+/* ---------------- 渲染器 ---------------- */
+let off=null,offCtx=null,terrImg=null,terrU32=null,depthBuf=null,cloudTexReady=false;
+let RW=0,RH=0,focalOff=0,focalMain=0,skyHorizon=0,drawH=0;
+const FOV=78*Math.PI/180, ZFAR=2300;
+
+function resize(){
+  DPR=Math.min(devicePixelRatio||1,LITE?1:1.6);
+  W=Math.round(innerWidth*DPR);H=Math.round(innerHeight*DPR);
+  canvas.width=W;canvas.height=H;canvas.style.width=innerWidth+'px';canvas.style.height=innerHeight+'px';
+  S=Math.min(W/1280,H/720);
+  focalMain=(W*.5)/Math.tan(FOV*.5);
+  RW=clamp(Math.round(W*(LITE?.50:.60)*state.quality),LITE?260:380,LITE?620:940);
+  RH=Math.round(RW*1.56);
+  off=document.createElement('canvas');off.width=RW;off.height=RH;
+  offCtx=off.getContext('2d');
+  terrImg=offCtx.createImageData(RW,RH);
+  terrU32=new Uint32Array(terrImg.data.buffer);
+  // 低配档用 16 位深度缓冲（ZFAR<65536），内存减半
+  depthBuf=LITE?new Uint16Array(RW*RH):new Float32Array(RW*RH);
+  focalOff=(RW*.5)/Math.tan(FOV*.5);
+  drawH=W*RH/RW;
+  if(typeof resizeGL==='function')resizeGL();
+}
+addEventListener('resize',resize);
+
+function renderTerrain(){
+  if(ACTIVE_GL_TERR&&glTerrOK&&renderTerrainGL())return;
+  renderTerrainCPU();
+}
+function renderTerrainCPU(){
+  const buf=terrU32,db=depthBuf;
+  buf.fill(0);db.fill(0);
+  const cy=state.y,sy=Math.sin(state.yaw),cyw=Math.cos(state.yaw);
+  const horizon=RH*.5+Math.tan(state.pitch)*focalOff;
+  const fog=SK.fog,ti=SK.tint;
+  const fr=fog[0],fg=fog[1],fb=fog[2],warm=SK.sun;
+  const cx=state.x,cz=state.z,F=focalOff;
+  for(let sx=0;sx<RW;sx++){
+    const rx=(sx+.5-RW*.5)/F;
+    const dx=sy+cyw*rx,dz=cyw-sy*rx;
+    // 大气前向散射：朝太阳方向的空气更亮更暖
+    const invD=1/Math.sqrt(dx*dx+dz*dz);
+    const sunFacing=Math.max(0,(dx*.68+dz*.73)*invD);
+    const w=Math.pow(sunFacing,3)*.40;
+    const fr2=lerp(fr,warm[0],w),fg2=lerp(fg,warm[1],w),fb2=lerp(fb,warm[2],w);
+    let yTop=RH,z=1.2;
+    let pr=fr2,pg=fg2,pb=fb2;
+    let dseed=(Math.imul(sx,2654435761)^0x9e3779b9)>>>0;
+    while(z<ZFAR&&yTop>0){
+      const wx=cx+dx*z,wz=cz+dz*z;
+      const gx=((wx/CELL)%GRID+GRID)%GRID,gz=((wz/CELL)%GRID+GRID)%GRID;
+      const i0=gx|0,j0=gz|0,fx=gx-i0,fz=gz-j0;
+      const i1=(i0+1)%GRID,j1=(j0+1)%GRID;
+      const a=j0*GRID+i0,b=j0*GRID+i1,c=j1*GRID+i0,d=j1*GRID+i1;
+      const h=lerp(lerp(HM[a],HM[b],fx),lerp(HM[c],HM[d],fx),fz);
+      const syP=horizon+(cy-h)*F/z;
+      if(syP<yTop){
+        let cr=lerp(lerp(CR[a],CR[b],fx),lerp(CR[c],CR[d],fx),fz)*ti[0];
+        let cg=lerp(lerp(CG[a],CG[b],fx),lerp(CG[c],CG[d],fx),fz)*ti[1];
+        let cb=lerp(lerp(CB[a],CB[b],fx),lerp(CB[c],CB[d],fx),fz)*ti[2];
+        const f=clamp(z/2050,0,1);const ff=f*f*(3-2*f)*.82;
+        // 水面镜面反射：只在朝太阳的视线方向出现粼粼波光
+        if(WATER[a]||WATER[b]||WATER[c]||WATER[d]){
+          const sp=Math.pow(sunFacing,9)*78*(1-ff);
+          cr+=sp;cg+=sp*.94;cb+=sp*.78;
+        }
+        cr=lerp(cr,fr2,ff);cg=lerp(cg,fg2,ff);cb=lerp(cb,fb2,ff);
+        const yA=Math.max(0,Math.floor(syP)),yB=Math.min(RH,Math.ceil(yTop));
+        const dAmp=z<300?.85:.42;
+        const seg=Math.max(1,yB-yA);
+        const dr=(pr-cr)/seg,dg=(pg-cg)/seg,db2=(pb-cb)/seg;
+        let rr=cr,gg=cg,bb=cb;
+        for(let y=yA;y<yB;y++){
+          dseed=(Math.imul(dseed,1664525)+1013904223)>>>0;
+          const dither=((dseed>>>28)-7.5)*dAmp;
+          const R=clamp(rr+dither,0,255)|0,G=clamp(gg+dither,0,255)|0,B=clamp(bb+dither,0,255)|0;
+          buf[y*RW+sx]=(255<<24)|(B<<16)|(G<<8)|R;
+          db[y*RW+sx]=z;
+          rr+=dr;gg+=dg;bb+=db2;
+        }
+        yTop=syP;pr=cr;pg=cg;pb=cb;
+      }
+      z+=1.05+z*.0205;
+    }
+  }
+  offCtx.putImageData(terrImg,0,0);
+  drawObjects(horizon,F,cy,sy,cyw);
+}
+
+let drawStat={h:0,c:0,t:0,skip:0};
+const HOUSE_WALL=['#e6dcc6','#e8d3b8','#d9d8cd'];
+const HOUSE_ROOF=['#9c5342','#6b5b52','#8a6a4a'];
+const TREE_COL=['#28502f','#32603a','#3c6a3c'];
+
+function drawObjects(horizon,F,cy,sy,cyw){
+  const c=offCtx,cx=state.x,cz=state.z,buildings=[],trees=[];
+  const reach=1500, fwdX=sy,fwdZ=cyw;
+  const bminX=Math.floor((cx-reach)/BUCKET),bmaxX=Math.ceil((cx+reach)/BUCKET);
+  const bminZ=Math.floor((cz-reach)/BUCKET),bmaxZ=Math.ceil((cz+reach)/BUCKET);
+  for(let bj=bminZ;bj<=bmaxZ;bj++)for(let bi=bminX;bi<=bmaxX;bi++){
+    const bucket=buckets[((bj%BN)+BN)%BN*BN+((bi%BN)+BN)%BN];
+    if(!bucket)continue;
+    const bcx=(bi+.5)*BUCKET,bcz=(bj+.5)*BUCKET;
+    const bdx=wrapDelta(bcx-cx),bdz=wrapDelta(bcz-cz);
+    const bzc=bdx*fwdX+bdz*fwdZ;
+    if(bzc<-BUCKET*1.6||bzc>reach+BUCKET)continue;
+    const bxc=bdx*cyw-bdz*sy;
+    if(Math.abs(bxc)>bzc*1.45+BUCKET*2)continue;
+    for(let k=0;k<bucket.length;k++){
+      const o=bucket[k];
+      const ox=wrapDelta(o.x-cx),oz=wrapDelta(o.z-cz);
+      const zc=ox*fwdX+oz*fwdZ;
+      if(zc<3||zc>reach)continue;
+      const xc=ox*cyw-oz*sy;
+      if(Math.abs(xc)>zc*1.25+40)continue;
+      (o.t===1?trees:buildings).push({o,zc,xc});
+    }
+  }
+  // 建筑优先全部保留；树木取最近的 760 棵，再按远→近绘制保证遮挡正确
+  trees.sort((a,b)=>a.zc-b.zc);
+  const maxTrees=LITE?400:760;if(trees.length>maxTrees)trees.length=maxTrees;
+  const list=buildings.concat(trees);
+  list.sort((a,b)=>b.zc-a.zc);
+  drawStat.h=0;drawStat.c=0;drawStat.t=0;drawStat.skip=0;
+  for(let n=0;n<list.length;n++){
+    const it=list[n],o=it.o,zc=it.zc;
+    const px=RW*.5+it.xc*F/zc;
+    if(px<-30||px>RW+30)continue;
+    const baseY=horizon+(cy-o.y)*F/zc;
+    if(baseY<0||baseY>RH+40)continue;
+    const di=(clamp(baseY,0,RH-1)|0)*RW+(clamp(px,0,RW-1)|0);
+    const dep=dbSafe(di);
+    if(zc>dep*1.07+6){drawStat.skip++;continue;}
+    const k=F/zc,alpha=clamp(1-Math.pow(zc/1500,1.5)*.92,.06,1);
+    c.globalAlpha=alpha;
+    if(o.t===0){drawHouse(c,px,baseY,k,o);drawStat.h++;}
+    else if(o.t===2){drawChurch(c,px,baseY,k,o);drawStat.c++;}
+    else {drawTree(c,px,baseY,k,o);drawStat.t++;}
+  }
+  c.globalAlpha=1;
+}
+function dbSafe(i){const v=depthBuf[i];return v>0?v:ZFAR;}
+
+function drawHouse(c,x,y,k,o){
+  const w=o.w*k,wh=o.hh*k,rh=o.rh*k;
+  if(w<.65){c.fillStyle='#b9a894';c.fillRect(x-.7,y-wh,1.4,Math.max(1,wh));return;}
+  // 地面投影
+  c.fillStyle='rgba(28,38,30,.28)';
+  c.beginPath();c.ellipse(x+w*.45,y,w*1.05,Math.max(.8,w*.32),0,0,TAU);c.fill();
+  const wall=HOUSE_WALL[o.c],roof=HOUSE_ROOF[o.c];
+  // 墙体（圆角、柔和）
+  const g=c.createLinearGradient(x-w,0,x+w,0);
+  g.addColorStop(0,'rgba(50,50,45,.35)');g.addColorStop(.3,wall);g.addColorStop(1,'#f5efe0');
+  c.fillStyle=g;
+  const r=Math.min(1.3,w*.2);
+  roundRect(c,x-w,y-wh,w*2,wh,r);c.fill();
+  // 坡屋顶（两个斜面，避免盒子感）
+  const roofY=y-wh-rh;
+  c.fillStyle=roof;
+  c.beginPath();c.moveTo(x-w*1.16,y-wh+1);c.lineTo(x+w*.06,roofY);
+  c.lineTo(x+w*1.16,y-wh+1);c.quadraticCurveTo(x,y-wh-rh*.16,x-w*1.16,y-wh+1);c.closePath();c.fill();
+  c.fillStyle='rgba(255,235,205,.32)';
+  c.beginPath();c.moveTo(x-w*1.16,y-wh+1);c.lineTo(x+w*.06,roofY);
+  c.lineTo(x-.06,roofY+rh*.16);c.closePath();c.fill();
+  c.fillStyle='rgba(0,0,0,.20)';
+  c.beginPath();c.moveTo(x+w*.06,roofY);c.lineTo(x+w*1.16,y-wh+1);
+  c.lineTo(x+.06,y-wh+rh*.05);c.closePath();c.fill();
+  if(w>3){
+    c.fillStyle='rgba(48,62,72,.72)';
+    c.fillRect(x-w*.62,y-wh*.68,w*.42,wh*.34);
+    c.fillRect(x+w*.2,y-wh*.68,w*.42,wh*.34);
+  }
+}
+function drawChurch(c,x,y,k,o){
+  const w=o.w*k,hh=o.hh*k,sp=o.rh*k;
+  if(w<.8){c.fillStyle='#c9b79a';c.fillRect(x-.8,y-hh,1.6,Math.max(1,hh));return;}
+  c.fillStyle='rgba(28,38,30,.26)';
+  c.beginPath();c.ellipse(x+w*.4,y,w*1.1,Math.max(.8,w*.3),0,0,TAU);c.fill();
+  const g=c.createLinearGradient(x-w,0,x+w,0);
+  g.addColorStop(0,'#9c8d78');g.addColorStop(.45,'#e8dcc4');g.addColorStop(1,'#f6efe0');
+  c.fillStyle=g;roundRect(c,x-w*.62,y-hh,w*1.24,hh,Math.min(1.2,w*.15));c.fill();
+  c.fillStyle='#5d5f63';
+  c.beginPath();c.moveTo(x-w*.78,y-hh+1);c.lineTo(x,y-hh-sp);c.lineTo(x+w*.78,y-hh+1);c.closePath();c.fill();
+  c.fillStyle='rgba(255,240,215,.30)';
+  c.beginPath();c.moveTo(x-w*.78,y-hh+1);c.lineTo(x,y-hh-sp);c.lineTo(x,y-hh+1);c.closePath();c.fill();
+  c.fillStyle='rgba(42,58,68,.82)';
+  c.beginPath();c.arc(x,y-hh*.80,Math.max(.8,w*.22),0,TAU);c.fill();
+  c.fillRect(x-w*.11,y-hh*.55,Math.max(.8,w*.22),hh*.20);
+}
+function drawTree(c,x,y,k,o){
+  const w=o.w*k,hh=o.hh*k;
+  if(w<.7){c.fillStyle='#3d6a42';c.fillRect(x-.7,y-hh,1.4,Math.max(1,hh));return;}
+  c.fillStyle='rgba(24,42,28,.22)';
+  c.beginPath();c.ellipse(x+w*.35,y,w*.9,Math.max(.7,w*.25),0,0,TAU);c.fill();
+  c.fillStyle='#5b4a34';c.fillRect(x-w*.09,y-hh*.55,Math.max(.8,w*.18),hh*.55);
+  const col=TREE_COL[o.c];
+  const g=c.createRadialGradient(x-w*.3,y-hh-w*.3,w*.1,x,y-hh,w*1.5);
+  g.addColorStop(0,'#6d9c58');g.addColorStop(.45,col);g.addColorStop(1,'#1b3823');
+  c.fillStyle=g;
+  c.beginPath();
+  c.arc(x,y-hh*.92,w*.85,0,TAU);
+  c.arc(x-w*.55,y-hh*.62,w*.62,0,TAU);
+  c.arc(x+w*.55,y-hh*.62,w*.62,0,TAU);
+  c.arc(x,y-hh*.48,w*.72,0,TAU);
+  c.fill();
+}
+function roundRect(c,x,y,w,h,r){
+  r=Math.min(r,w/2,h/2);
+  c.beginPath();c.moveTo(x+r,y);c.lineTo(x+w-r,y);c.quadraticCurveTo(x+w,y,x+w,y+r);
+  c.lineTo(x+w,y+h-r);c.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  c.lineTo(x+r,y+h);c.quadraticCurveTo(x,y+h,x,y+h-r);
+  c.lineTo(x,y+r);c.quadraticCurveTo(x,y,x+r,y);c.closePath();
+}
+
+/* ---------------- 天空 ---------------- */
+function drawSky(c){
+  const skyH=skyHorizon,bigW=W*2.6,bigH=H*3.0;
+  const mixAt=(a,b,t)=>`rgb(${Math.round(lerp(a[0],b[0],t))},${Math.round(lerp(a[1],b[1],t))},${Math.round(lerp(a[2],b[2],t))})`;
+  const gg=c.createLinearGradient(0,skyH-H*1.5,0,skyH+H*1.5);
+  gg.addColorStop(0,mixAt(SK.top,SK.top,0));
+  gg.addColorStop(.30,mixAt(SK.top,SK.mid,.72));
+  gg.addColorStop(.42,mixAt(SK.mid,SK.low,.85));
+  gg.addColorStop(.470,`rgb(${SK.low.join(',')})`);
+  gg.addColorStop(.500,`rgb(${SK.hor.join(',')})`);
+  gg.addColorStop(.540,`rgb(${SK.fog.join(',')})`);
+  gg.addColorStop(1,`rgb(${Math.round(SK.fog[0]*.62)},${Math.round(SK.fog[1]*.62)},${Math.round(SK.fog[2]*.62)})`);
+  c.fillStyle=gg;c.fillRect(-bigW/2,skyH-bigH/2,bigW,bigH);
+  // 太阳方位（世界固定，随航向进入/离开视野）
+  let diff=.95-state.yaw;
+  while(diff>Math.PI)diff-=TAU;while(diff<-Math.PI)diff+=TAU;
+  const visible=Math.abs(diff)<1.45;
+  const sxx=Math.tan(clamp(diff,-1.34,1.34))*focalMain,syy=skyH+SK.sunY*H;
+  const sr=SK.sunSize*Math.min(W,H)*.6,unit=Math.min(W,H);
+  // Mie 前向散射：太阳附近天空整体泛暖
+  if(visible){
+    const glow=c.createRadialGradient(sxx,syy,0,sxx,syy,Math.max(W,H)*.82);
+    glow.addColorStop(0,`rgba(${SK.sun.join(',')},.17)`);
+    glow.addColorStop(.38,`rgba(${SK.low.join(',')},.075)`);
+    glow.addColorStop(1,'rgba(0,0,0,0)');
+    c.fillStyle=glow;c.fillRect(-bigW/2,skyH-bigH/2,bigW,bigH);
+  }
+  // 多层积云（可平铺噪声纹理，视差随航向）
+  if(cloudTex){
+    const layers=[{y:-.40,a:.70,speed:.22},{y:-.22,a:.58,speed:.38},{y:-.075,a:.40,speed:.60}];
+    if(LITE)layers.length=2;
+    for(const L of layers){
+      const cw=W*1.15,ch=H*.30;
+      const off=((-state.yaw*focalMain*L.speed*.5)%cw+cw)%cw;
+      c.globalAlpha=L.a;
+      for(let x=-cw*1.5+off;x<cw*1.5;x+=cw)c.drawImage(cloudTex,x,skyH+L.y*H-ch*.5,cw,ch);
+    }
+    c.globalAlpha=1;
+  }
+  if(!visible)return;
+  // 太阳本体 + 大气光晕
+  const halo=c.createRadialGradient(sxx,syy,sr*.2,sxx,syy,sr*8);
+  halo.addColorStop(0,`rgba(${SK.sun.join(',')},.46)`);
+  halo.addColorStop(.20,`rgba(${SK.sun.join(',')},.17)`);
+  halo.addColorStop(1,`rgba(${SK.sun.join(',')},0)`);
+  c.fillStyle=halo;c.beginPath();c.arc(sxx,syy,sr*8,0,TAU);c.fill();
+  c.fillStyle=`rgba(${SK.sun.join(',')},.94)`;c.beginPath();c.arc(sxx,syy,sr,0,TAU);c.fill();
+  // 镜头光斑（鬼影 + 变形宽银幕光条）
+  c.save();c.globalCompositeOperation='lighter';
+  const ghosts=[[.26,.060,'rgba(255,224,168,.19)'],[.50,.036,'rgba(140,214,255,.13)'],
+                [.76,.092,'rgba(255,168,116,.10)'],[1.14,.050,'rgba(126,198,255,.10)'],
+                [1.52,.115,'rgba(255,208,150,.065)']];
+  for(const [pos,rad,col] of ghosts){
+    const gx=sxx-sxx*pos,gy=syy-syy*pos,R=unit*rad;
+    const g=c.createRadialGradient(gx,gy,0,gx,gy,R);
+    g.addColorStop(0,col);g.addColorStop(1,'rgba(0,0,0,0)');
+    c.fillStyle=g;c.beginPath();c.arc(gx,gy,R,0,TAU);c.fill();
+  }
+  const st=c.createLinearGradient(sxx-unit*.30,syy,sxx+unit*.30,syy);
+  st.addColorStop(0,'rgba(130,190,255,0)');st.addColorStop(.5,'rgba(200,230,255,.075)');
+  st.addColorStop(1,'rgba(130,190,255,0)');
+  c.fillStyle=st;c.fillRect(sxx-unit*.26,syy-unit*.0035,unit*.52,unit*.007);
+  c.restore();
+}
+
+/* ---------------- HUD ---------------- */
+let minimap=null,mmCtx=null,mmT=0;
+function drawHUD(c,dt){
+  const p=PLANES[state.plane],u=S;
+  c.save();
+  // 镜头暗角：亮天空下让仪表保持可读，同时增加真实镜头感
+  const vg=c.createRadialGradient(W/2,H/2,Math.min(W,H)*.34,W/2,H/2,Math.max(W,H)*.76);
+  vg.addColorStop(0,'rgba(4,14,22,0)');vg.addColorStop(1,'rgba(4,14,22,.30)');
+  c.fillStyle=vg;c.fillRect(0,0,W,H);
+  c.lineCap='round';c.lineJoin='round';
+  const C='rgba(126,240,208,.88)',C2='rgba(126,240,208,.44)',AM='rgba(255,196,107,.9)';
+  c.strokeStyle=C;c.fillStyle=C;c.lineWidth=Math.max(1,1.2*u);
+  c.font=`${Math.round(11*u)}px "Consolas",monospace`;
+  // 四角装饰
+  c.strokeStyle=C2;
+  const m=18*u,L=22*u;
+  [[m,m,1,1],[W-m,m,-1,1],[m,H-m,1,-1],[W-m,H-m,-1,-1]].forEach(([x,y,dx,dy])=>{
+    c.beginPath();c.moveTo(x+dx*L,y);c.lineTo(x,y);c.lineTo(x,y+dy*L);c.stroke();
+  });
+  // 航向罗盘带
+  const cwBand=Math.min(W*.46,520*u),bx=W/2-cwBand/2,by=16*u;
+  c.fillStyle='rgba(4,20,28,.42)';c.fillRect(bx,by,cwBand,30*u);
+  c.strokeStyle=C2;c.strokeRect(bx,by,cwBand,30*u);
+  c.save();c.beginPath();c.rect(bx,by,cwBand,30*u);c.clip();
+  const heading=(state.yaw*180/Math.PI+360)%360;
+  // 连续刻度（按透视角分布）
+  c.strokeStyle=C2;c.lineWidth=1*u;
+  const span=70;
+  for(let d=Math.floor(heading-span);d<=heading+span;d+=5){
+    const delta=d-heading;
+    const px=W/2+Math.tan(delta*Math.PI/180)*focalMain*.20;
+    if(px<bx||px>bx+cwBand)continue;
+    const major=(d%30===0);
+    c.beginPath();c.moveTo(px,by+ (major?20:24)*u);c.lineTo(px,by+30*u);c.stroke();
+    if(major){
+      c.fillStyle=C;c.font=`${Math.round(10*u)}px "Consolas",monospace`;c.textAlign='center';
+      const label=['北','030','060','东','120','150','南','210','240','西','300','330'][((d/30)%12+12)%12|0];
+      c.fillText(label,px,by+15*u);
+    }
+  }
+  c.restore();
+  c.fillStyle=AM;c.beginPath();c.moveTo(W/2,by-2*u);c.lineTo(W/2-5*u,by-9*u);c.lineTo(W/2+5*u,by-9*u);c.closePath();c.fill();
+  c.font=`${Math.round(11*u)}px "Consolas",monospace`;c.textAlign='center';c.fillStyle=C;
+  c.fillText(String(Math.round(heading)).padStart(3,'0')+'°',W/2,by+42*u);
+
+  // 姿态 / 俯仰梯
+  c.save();c.translate(W/2,H/2);
+  const ladW=Math.min(W*.34,400*u);
+  c.strokeStyle=C2;c.lineWidth=1*u;
+  for(let deg=-60;deg<=60;deg+=10){
+    if(deg===0)continue;
+    const yy=(state.pitch*180/Math.PI-deg)*(focalMain*.017);
+    if(Math.abs(yy)>H*.42)continue;
+    const half=deg%20===0?ladW*.26:ladW*.14;
+    c.save();c.rotate(-state.roll);
+    c.beginPath();c.moveTo(-half,yy);c.lineTo(-half*.35,yy);c.moveTo(half*.35,yy);c.lineTo(half,yy);c.stroke();
+    if(deg%20===0){
+      c.font=`${Math.round(9*u)}px "Consolas",monospace`;c.textAlign='center';c.fillStyle=C2;
+      c.fillText(Math.abs(deg),-half-13*u,yy+3*u);c.fillText(Math.abs(deg),half+13*u,yy+3*u);
+    }
+    c.restore();
+  }
+  // 滚转指针
+  c.save();c.rotate(-state.roll);
+  c.strokeStyle=C;c.lineWidth=1.6*u;
+  const rw=ladW*.34;
+  c.beginPath();c.moveTo(-rw,0);c.lineTo(-rw*.42,0);c.moveTo(rw*.42,0);c.lineTo(rw,0);c.stroke();
+  c.restore();
+  c.restore();
+  // 飞行路径矢量
+  c.strokeStyle=C;c.lineWidth=1.8*u;
+  const fx=W/2,fy=H/2;
+  c.beginPath();c.arc(fx,fy,5*u,0,TAU);c.stroke();
+  c.beginPath();c.moveTo(fx-22*u,fy);c.lineTo(fx-8*u,fy);c.moveTo(fx+8*u,fy);c.lineTo(fx+22*u,fy);
+  c.moveTo(fx,fy-8*u);c.lineTo(fx,fy-16*u);c.stroke();
+  c.fillStyle=AM;c.beginPath();c.arc(fx,fy,1.6*u,0,TAU);c.fill();
+
+  // 左：空速带
+  drawTape(c,64*u,H*.5-70*u,'空速  Km/h',Math.round(state.speed*3.6),p.max*3.6,0,AM);
+  // 右：高度带
+  drawTape(c,W-64*u,H*.5-70*u,'高度  m',Math.round(state.y),900,1,C);
+  c.font=`${Math.round(10*u)}px "Consolas",monospace`;c.textAlign='center';
+  c.fillStyle=C2;
+  c.fillText('升降 '+(state.vy>=0?'+':'')+state.vy.toFixed(1)+' m/s',W-64*u,H*.5+108*u);
+  c.fillText('离地 '+Math.round(state.y-sampleH(state.x,state.z))+' m',W-64*u,H*.5+124*u);
+  c.fillStyle=state.stall?'#ff9a72':C;
+  c.fillText('迎角 '+(state.aoa*180/Math.PI).toFixed(1)+'°',64*u,H*.5+108*u);
+  c.fillStyle=state.gforce>2.2?'#ff9a72':C;
+  c.fillText('载荷 '+state.gforce.toFixed(2)+' G',64*u,H*.5+124*u);
+  // 协调转弯 / 侧滑球
+  const ballY=H/2+32*u,ballX=clamp(W/2+state.slip*26*u,W/2-26*u,W/2+26*u);
+  c.strokeStyle=C2;c.lineWidth=1*u;
+  c.beginPath();c.moveTo(W/2-30*u,ballY);c.lineTo(W/2+30*u,ballY);
+  c.moveTo(W/2-14*u,ballY-5*u);c.lineTo(W/2-14*u,ballY+5*u);
+  c.moveTo(W/2+14*u,ballY-5*u);c.lineTo(W/2+14*u,ballY+5*u);c.stroke();
+  c.fillStyle=AM;c.beginPath();c.arc(ballX,ballY,3*u,0,TAU);c.fill();
+
+  // 油门条
+  const tx=30*u,ty=H-190*u,th=110*u;
+  c.strokeStyle=C2;c.lineWidth=1*u;c.strokeRect(tx,ty,11*u,th);
+  c.fillStyle='rgba(126,240,208,.28)';c.fillRect(tx+1,ty+th*(1-state.throttle),9*u,th*state.throttle);
+  c.fillStyle=C;c.font=`${Math.round(9*u)}px sans-serif`;c.textAlign='left';
+  c.fillText('油门',tx,ty-8*u);
+  c.font=`${Math.round(10*u)}px "Consolas",monospace`;
+  c.fillText(Math.round(state.throttle*100)+'%',tx,ty+th+15*u);
+
+  // 机型 / 状态
+  c.textAlign='left';c.font=`${Math.round(11*u)}px sans-serif`;c.fillStyle=C;
+  c.fillText(p.name+'  ·  '+(state.view==='chase'?'第三人称':'座舱视角')+
+    '   FLAP '+(state.flap?'DOWN':'UP')+' · GEAR '+(state.gear?'DOWN':'UP'),30*u,H-30*u);
+  c.fillStyle=C2;c.font=`${Math.round(9*u)}px "Consolas",monospace`;
+  c.fillText('SKYBOUND  '+state.fps+' FPS',30*u,H-16*u);
+
+  // 小地图
+  drawMiniMap(c,dt);
+  c.restore();
+}
+function drawTape(c,x,y,label,val,max,side,col){
+  const u=S,h=140*u;
+  c.save();
+  const tg=c.createLinearGradient(0,y,0,y+h);
+  tg.addColorStop(0,'rgba(4,20,28,0)');tg.addColorStop(.5,'rgba(4,20,28,.34)');tg.addColorStop(1,'rgba(4,20,28,0)');
+  c.fillStyle=tg;c.fillRect(x-42*u,y,84*u,h);
+  c.strokeStyle='rgba(126,240,208,.44)';c.lineWidth=1*u;
+  c.beginPath();
+  c.moveTo(x-42*u,y);c.lineTo(x-24*u,y);c.moveTo(x+24*u,y);c.lineTo(x+42*u,y);
+  c.moveTo(x-42*u,y+h);c.lineTo(x-24*u,y+h);c.moveTo(x+24*u,y+h);c.lineTo(x+42*u,y+h);
+  c.stroke();
+  c.save();c.beginPath();c.rect(x-42*u,y,84*u,h);c.clip();
+  const step=max>500?100:20;
+  for(let v=0;v<=max*1.5;v+=step){
+    const yy=y+h/2+(val-v)/(max)*h*.9;
+    if(yy<y-10||yy>y+h+10)continue;
+    c.strokeStyle='rgba(126,240,208,.48)';
+    c.beginPath();c.moveTo(side?x-42*u:x+22*u,yy);c.lineTo(side?x-30*u:x+34*u,yy);c.stroke();
+  }
+  c.restore();
+  c.fillStyle='rgba(4,20,28,.80)';c.fillRect(x-40*u,y+h/2-11*u,80*u,22*u);
+  c.strokeStyle=col;c.lineWidth=1.3*u;c.strokeRect(x-40*u,y+h/2-11*u,80*u,22*u);
+  c.fillStyle=col;c.font=`bold ${Math.round(14*u)}px "Consolas",monospace`;c.textAlign='center';
+  c.fillText(String(val),x,y+h/2+5*u);
+  c.font=`${Math.round(9*u)}px sans-serif`;c.fillStyle='rgba(160,225,215,.8)';
+  c.fillText(label,x,y-9*u);
+  c.restore();
+}
+function drawMiniMap(c,dt){
+  const u=S,R=52*u,mx=W-R-22*u,my=H-R-22*u;
+  if(!minimap){minimap=document.createElement('canvas');minimap.width=128;minimap.height=128;mmCtx=minimap.getContext('2d');mmT=0;}
+  mmT-=dt;
+  if(mmT<=0){
+    mmT=.22;
+    const id=mmCtx.createImageData(128,128),bu=new Uint32Array(id.data.buffer);
+    const range=1150;
+    for(let j=0;j<128;j++)for(let i=0;i<128;i++){
+      const dx=(i-64)/64*range,dz=(j-64)/64*range;
+      // 旋转使地图上方 = 机头方向
+      const wx=state.x+dx*Math.cos(state.yaw)-dz*Math.sin(state.yaw);
+      const wz=state.z-dx*Math.sin(state.yaw)-dz*Math.cos(state.yaw);
+      const gi=((Math.floor(wx/CELL)%GRID)+GRID)%GRID;
+      const gj=((Math.floor(wz/CELL)%GRID)+GRID)%GRID;
+      const idx=gj*GRID+gi;
+      let r=CR[idx],g=CG[idx],b=CB[idx];
+      if(WATER[idx]){r=54;g=104;b=138;}
+      const lift=smoothstep(150,420,HM[idx])*46;
+      r+=lift;g+=lift;b+=lift;
+      const n=((i*13+j*7)%7)-3;r+=n;g+=n;b+=n;
+      const d=Math.hypot(i-64,j-64);
+      const a=d>63?0:255;
+      bu[j*128+i]=(a<<24)|(clamp(b,0,255)<<16)|(clamp(g,0,255)<<8)|clamp(r,0,255);
+    }
+    mmCtx.putImageData(id,0,0);
+  }
+  c.save();c.beginPath();c.arc(mx,my,R,0,TAU);c.clip();
+  c.drawImage(minimap,mx-R,my-R,R*2,R*2);
+  c.fillStyle='rgba(4,20,28,.35)';c.beginPath();c.arc(mx,my,R,0,TAU);c.fill();
+  // 村庄标记
+  c.fillStyle='rgba(255,214,150,.75)';
+  for(let k=0;k<objects.length;k+=47){
+    const o=objects[k];if(o.t!==0)continue;
+    const dx=wrapDelta(o.x-state.x),dz=wrapDelta(o.z-state.z);
+    const lx=dx*Math.cos(state.yaw)-dz*Math.sin(state.yaw);
+    const lz=dx*Math.sin(state.yaw)+dz*Math.cos(state.yaw);
+    const px=mx+lx/1150*R,py=my-lz/1150*R;
+    if(Math.hypot(px-mx,py-my)<R)c.fillRect(px-1*u,py-1*u,2*u,2*u);
+  }
+  c.strokeStyle='rgba(126,240,208,.4)';c.lineWidth=1*u;
+  c.beginPath();c.arc(mx,my,R,0,TAU);c.stroke();
+  c.beginPath();c.moveTo(mx,my-R);c.lineTo(mx,my+R);c.moveTo(mx-R,my);c.lineTo(mx+R,my);c.stroke();
+  c.fillStyle='#ffe9a8';c.beginPath();c.moveTo(mx,my-8*u);c.lineTo(mx-5*u,my+6*u);c.lineTo(mx,my+3*u);c.lineTo(mx+5*u,my+6*u);c.closePath();c.fill();
+  c.restore();
+  c.font=`${Math.round(9*u)}px sans-serif`;c.textAlign='center';c.fillStyle='rgba(160,225,215,.75)';
+  c.fillText('地形雷达',mx,my-R-9*u);
+}
+
+/* ---------------- 第三人称飞机 / 座舱 ---------------- */
+function drawAircraft3rd(c){
+  const p=PLANES[state.plane],u=S,shW=Math.min(W*.135,190*u);
+  // 机体在地面上的柔和投影
+  c.save();
+  const sg=c.createRadialGradient(W/2,H*.915,0,W/2,H*.915,shW*.66);
+  sg.addColorStop(0,'rgba(6,16,20,.22)');sg.addColorStop(.55,'rgba(6,16,20,.11)');
+  sg.addColorStop(1,'rgba(6,16,20,0)');
+  c.fillStyle=sg;c.beginPath();c.ellipse(W/2,H*.915,shW*.66,shW*.095,0,0,TAU);c.fill();
+  c.restore();
+  const po={
+    az:.26,el:.30,cy:.81,focal:.60,dist:11.4,
+    roll:state.roll+state.turb,pitch:state.pitch+state.turb*.6,yaw:state.yaw,rudder:input.rudder,
+    gear:state.gear,throttle:state.throttle,t:performance.now()*.001
+  };
+  if(!drawPlaneGL(c,W,H,p.id,state.paint,po))renderPlane3D(c,W,H,p.id,state.paint,po);
+}
+function drawCockpitFrame(c){
+  const u=S,t=performance.now()*.001;
+  c.save();
+  // 风挡玻璃的斜向反光
+  const gl=c.createLinearGradient(0,0,W*.65,H*.75);
+  gl.addColorStop(0,'rgba(180,220,240,.055)');gl.addColorStop(.45,'rgba(180,220,240,0)');
+  gl.addColorStop(.62,'rgba(255,255,255,.035)');gl.addColorStop(1,'rgba(180,220,240,0)');
+  c.fillStyle=gl;c.fillRect(0,0,W,H*.80);
+  // 顶部遮阳板
+  const top=c.createLinearGradient(0,0,0,H*.13);
+  top.addColorStop(0,'rgba(10,16,20,.82)');top.addColorStop(1,'rgba(10,16,20,0)');
+  c.fillStyle=top;c.fillRect(0,0,W,H*.13);
+  // 左右 A 柱
+  c.fillStyle='rgba(14,22,28,.80)';
+  c.beginPath();c.moveTo(0,0);c.lineTo(W*.075,0);c.lineTo(W*.135,H*.78);c.lineTo(W*.075,H*.80);c.closePath();c.fill();
+  c.beginPath();c.moveTo(W,0);c.lineTo(W*.925,0);c.lineTo(W*.865,H*.78);c.lineTo(W*.925,H*.80);c.closePath();c.fill();
+  // 仪表板（带真实弧形上沿）
+  const dash=c.createLinearGradient(0,H*.77,0,H);
+  dash.addColorStop(0,'#1a242a');dash.addColorStop(.18,'#101a20');dash.addColorStop(1,'#060c10');
+  c.fillStyle=dash;
+  c.beginPath();c.moveTo(0,H*.88);c.quadraticCurveTo(W*.5,H*.755,W,H*.88);c.lineTo(W,H);c.lineTo(0,H);c.closePath();c.fill();
+  c.strokeStyle='rgba(150,190,200,.22)';c.lineWidth=1.4*u;
+  c.beginPath();c.moveTo(0,H*.88);c.quadraticCurveTo(W*.5,H*.755,W,H*.88);c.stroke();
+  // 仪表板上的圆形仪表（真实座舱质感）
+  const dials=[[.36,.90,1.0],[.50,.878,1.12],[.64,.90,1.0],[.28,.925,.62],[.72,.925,.62]];
+  for(let i=0;i<dials.length;i++){
+    const [px,py,rr]=dials[i],cx=W*px,cy=H*py,rad=Math.min(W,H)*.035*rr;
+    c.fillStyle='#0a1116';c.beginPath();c.arc(cx,cy,rad,0,TAU);c.fill();
+    c.strokeStyle='rgba(160,200,210,.30)';c.lineWidth=1*u;c.stroke();
+    c.strokeStyle=i===1?'rgba(255,196,107,.85)':'rgba(126,240,208,.7)';c.lineWidth=1.6*u;
+    const a=i===1?-state.roll*1.2+t*.15:(i%2?state.pitch*3:.6+i);
+    c.beginPath();c.moveTo(cx,cy);c.lineTo(cx+Math.sin(a)*rad*.72,cy-Math.cos(a)*rad*.72);c.stroke();
+    c.fillStyle='rgba(126,240,208,.55)';c.beginPath();c.arc(cx,cy,1.6*u,0,TAU);c.fill();
+  }
+  // 玻璃边缘微光
+  c.strokeStyle='rgba(190,225,240,.16)';c.lineWidth=2*u;
+  c.beginPath();c.moveTo(W*.075,H*.80);c.quadraticCurveTo(W*.5,H*.735,W*.925,H*.80);c.stroke();
+  c.restore();
+}
+
+/* ---------------- 主渲染 ---------------- */
+function render(dt){
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.fillStyle='#0a1826';ctx.fillRect(0,0,W,H);
+  renderTerrain();
+  ctx.save();
+  ctx.translate(W/2,H/2);
+  ctx.rotate(-state.roll);
+  skyHorizon=Math.tan(state.pitch)*focalMain;
+  drawSky(ctx);
+  ctx.imageSmoothingEnabled=true;
+  ctx.drawImage(off,-W/2,-drawH/2,W,drawH);
+  ctx.restore();
+  // 机身 / 座舱框固定在屏幕坐标系（不随画面滚转二次平移）
+  if(state.mode==='fly'){
+    if(state.view==='chase')drawAircraft3rd(ctx);
+    else drawCockpitFrame(ctx);
+  }
+  if(state.mode==='fly')drawHUD(ctx,dt);
+}
+
+let lastT=0,fpsAcc=0,fpsN=0,lowFpsT=0,autoDown=false;
+function loop(t){
+  const dt=Math.min(.05,(t-lastT)/1000||.016);lastT=t;
+  if(!(AUTO&&QS.has('freeze'))&&state.mode!=='pause')update(dt);
+  render(dt);
+  fpsAcc+=dt;fpsN++;
+  if(fpsAcc>.5){
+    state.fps=Math.round(fpsN/fpsAcc);fpsAcc=0;fpsN=0;
+    // 低端设备连续掉帧时自动切到流畅档（仅一次）
+    if(state.mode==='fly'&&!autoDown&&!AUTO){
+      if(state.fps<(LITE?14:21)){lowFpsT+=.5;if(lowFpsT>2){autoDown=true;state.quality=LITE?.40:.62;resize();toast('性能不足，已自动切换流畅画质');}}
+      else lowFpsT=0;
+    }
+    if(typeof glGuard==='function')glGuard();
+    if(AUTO)diag.textContent=errLog+'FPS='+state.fps+' objects='+objects.length+' RW='+RW+'x'+RH+
+      ' alt='+Math.round(state.y)+' spd='+Math.round(state.speed)+' mode='+state.mode+
+      ' drawn h='+drawStat.h+' church='+drawStat.c+' tree='+drawStat.t+' occluded='+drawStat.skip+
+      ' gl='+(ACTIVE_GL_TERR?1:0)+' planeGL='+(ACTIVE_GL_PLANE?1:0)+
+      ' lite='+(LITE?1:0)+' soft='+(CAP.software?1:0)+' boot='+CAP.bootMs+'ms'+
+      ' glhit='+glStat.hit+'/'+glStat.total+' glerr='+glStat.err+
+      ' first='+glStat.first.join(',')+' mid='+glStat.mid.join(',')+
+      ' maxH='+Math.round(glStat.maxH)+' steps='+glStat.steps+
+      ' pN='+glPStat.n+' pz='+glPStat.minZ.toFixed(1)+'..'+glPStat.maxZ.toFixed(1)+
+      ' px='+glPStat.maxX.toFixed(1)+' perr='+glPStat.err+(GL_REASON?' '+GL_REASON:'');
+  }
+  requestAnimationFrame(loop);
+}
+
+/* ---------------- UI ---------------- */
+function updateDev(){
+  const esc=s=>String(s).replace(/[&<>]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[ch]));
+  const rows=[
+    ['WebGL',CAP.webgl?('WebGL '+CAP.webgl+(CAP.software?'（软件后端）':'（硬件加速）')):'不可用'],
+    ['GPU 渲染器',CAP.renderer],
+    ['GPU 判定',CAP.software?'软件渲染 / 已回退':'硬件 GPU'],
+    ['CPU 核心',CAP.cores+' 核'],
+    ['设备内存',CAP.mem?CAP.mem+' GB（浏览器报告）':'浏览器未提供'],
+    ['像素比 / 屏幕',CAP.dpr+' / '+innerWidth+'×'+innerHeight],
+    ['触摸 / PointerEvents',(CAP.touch?'触摸设备':'指针设备')+' / '+(CAP.pe?'支持':'不支持（已启用 touch 兜底）')],
+    ['运行档位',LITE?'学习机低配档':'标准档'],
+    ['渲染画质',state.quality.toFixed(2)+' → '+RW+'×'+RH],
+    ['地形后端',ACTIVE_GL_TERR?'WebGL 着色器':'Canvas 2D 光线投射'],
+    ['机体后端',ACTIVE_GL_PLANE?'WebGL 逐像素光照':'Canvas 2D 软光栅'],
+    ['首次加载',CAP.bootMs?CAP.bootMs+' ms':'—'],
+    ['实时帧率',state.fps+' FPS'],
+    ['URL 覆盖','?gl=0 强制2D / ?gl=1 强制WebGL / ?lite=1 低配 / ?q=0.4 画质']
+  ];
+  $('#devShort').textContent=(CAP.webgl?'WebGL '+CAP.webgl:'WebGL 不可用')+' · '+
+    (CAP.software?'软件渲染':'硬件加速')+' · 地形 '+(ACTIVE_GL_TERR?'GPU':'2D')+
+    ' · 机体 '+(ACTIVE_GL_PLANE?'GPU':'2D')+' · '+(LITE?'学习机低配档':'标准档')+
+    (CAP.bootMs?' · 加载 '+CAP.bootMs+'ms':'');
+  $('#devBody').innerHTML=rows.map(([k,v])=>{
+    const bad=/软件|不可用|不支持/.test(v),cls=bad?'bad':'ok';
+    return `<tr><td>${esc(k)}</td><td class="${cls}">${esc(v)}</td></tr>`;
+  }).join('');
+  $('#devNote').textContent=LITE
+    ? '检测到低配触摸设备：已自动降低分辨率、减少地物与云层、缩短地形生成分片，并保留 Canvas 2D 回退。若仍偏卡，在网址后加 ?q=0.4 可进一步降画质。'
+    : (CAP.software
+      ? 'WebGL 上下文虽可创建，但底层是软件渲染（SwiftShader / WARP），用它反而更慢，因此地形保持 Canvas 2D。换成有硬件 GPU 的设备会自动启用着色器。'
+      : '检测到硬件 GPU：已启用 WebGL 渲染。若上下文丢失或帧率持续偏低，会自动回退 Canvas 2D。');
+}
+$('#devBtn').onclick=e=>{e.stopPropagation();updateDev();$('#devPanel').classList.remove('hide');};
+$('#devClose').onclick=()=>$('#devPanel').classList.add('hide');
+$('#devPanel').onclick=e=>{if(e.target.id==='devPanel')$('#devPanel').classList.add('hide');};
+
+function toast(msg){
+  const el=$('#toast');el.textContent=msg;el.style.opacity='1';
+  clearTimeout(toast._t);toast._t=setTimeout(()=>el.style.opacity='0',1900);
+}
+function toggleView(){state.view=state.view==='chase'?'cockpit':'chase';toast(state.view==='chase'?'第三人称视角':'座舱视角');}
+function togglePause(){
+  if(state.mode==='fly'){state.mode='pause';$('#pause').classList.remove('hide');}
+  else if(state.mode==='pause'){state.mode='fly';$('#pause').classList.add('hide');AudioSys.resume();}
+}
+function buildMenu(){
+  const box=$('#planes');box.innerHTML='';
+  PLANES.forEach((p,i)=>{
+    const d=document.createElement('div');
+    d.className='card'+(i===state.plane?' on':'');
+    d.innerHTML=`<div class="tag">${p.tag}</div><canvas width="360" height="200"></canvas>
+      <h3>${p.name}</h3><div class="en2">${p.en}</div><p>${p.desc}</p>
+      <div class="stats">${['速度','机动','爬升','稳定'].map((n,k)=>`<div class="stat"><span>${n}</span><i><b style="width:${p.st[k]}%"></b></i></div>`).join('')}</div>`;
+    d.onclick=()=>{
+      state.plane=i;AudioSys.init();AudioSys.resume();AudioSys.beep(520,.07,.05);
+      [...box.children].forEach((c,k)=>c.classList.toggle('on',k===i));
+    };
+    box.appendChild(d);
+    const cv=d.querySelector('canvas'),cc=cv.getContext('2d');
+    cc.clearRect(0,0,360,200);
+    const po={az:.32,el:.28,cy:.50,focal:1.25,gear:0,roll:-.12,pitch:.03,t:.4,throttle:.32};
+    if(!drawPlaneGL(cc,360,200,p.id,state.paint,po))renderPlane3D(cc,360,200,p.id,state.paint,po);
+  });
+  const mkChips=(el,arr,cur,cb,fn)=>{
+    el.innerHTML='';arr.forEach((o,i)=>{
+      const b=document.createElement('div');b.className='chip'+(i===cur?' on':'')+(fn?' dot':'');
+      b.innerHTML=fn?fn(o):o;
+      b.onclick=()=>{cb(i);[...el.children].forEach((c,k)=>c.classList.toggle('on',k===i));};
+      el.appendChild(b);
+    });
+  };
+  const times=['清晨','正午','黄昏'],tKeys=['dawn','noon','dusk'];
+  mkChips($('#timeChips'),times,tKeys.indexOf(state.time),i=>{state.time=tKeys[i];SK=SKIES[state.time];});
+  mkChips($('#paintChips'),PAINTS,state.paint,i=>{state.paint=i;buildMenu();},o=>`<i style="background:${o.c}"></i>${o.n}`);
+  const quals=['流畅','标准','高清'],qVals=[.72,1,1.3];
+  mkChips($('#qualChips'),quals,qVals.indexOf(state.quality),i=>{state.quality=qVals[i];resize();});
+}
+$('#startBtn').onclick=()=>{
+  AudioSys.init();AudioSys.resume();
+  $('#menu').classList.add('hide');
+  let fine=false;try{fine=matchMedia('(pointer: fine)').matches;}catch(e){}
+  const coarse=(()=>{try{return matchMedia('(pointer: coarse)').matches;}catch(e){return false;}})();
+  // 部分学习机 WebView 的 pointer:coarse 媒体查询失效，用 ontouchstart / maxTouchPoints 兜底
+  $('#touch').classList.toggle('hide',!(coarse||(CAP.touch&&!fine)));
+  state.mode='fly';resetFlight();toast('操纵杆已就绪 · 祝你飞行愉快');
+};
+$('#resumeBtn').onclick=()=>togglePause();
+$('#resetBtn').onclick=()=>{resetFlight();togglePause();toast('已重置到起点');};
+$('#menuBtn').onclick=()=>{
+  $('#pause').classList.add('hide');$('#touch').classList.add('hide');
+  $('#menu').classList.remove('hide');state.mode='menu';buildMenu();
+};
+
+/* ---------------- 启动 ---------------- */
+async function boot(){
+  resize();
+  const prog=(msg,v)=>{$('#lst').textContent=msg;$('#lbar').style.width=Math.round(v*100)+'%';};
+  prog('正在生成地形…',.02);
+  await new Promise(r=>setTimeout(r,60));
+  const villages=await buildWorld(prog);
+  START=pickStart(villages);
+  prog('正在生成云层…',.94);
+  await new Promise(r=>setTimeout(r,20));
+  buildClouds();
+  if(WANT_GL_TERR)initGLTerr();
+  if(WANT_GL_PLANE)initGLPlane();
+  prog('准备就绪',1);
+  await new Promise(r=>setTimeout(r,180));
+  CAP.bootMs=Math.round(performance.now()-BOOT_T0);
+  $('#loading').classList.add('hide');
+  state.x=START.x;state.z=START.z;state.y=sampleH(START.x,START.z)+285;state.yaw=START.yaw;
+  if(AUTO){
+    state.mode='fly';resetFlight();
+    if(QS.has('alt'))state.y=sampleH(state.x,state.z)+parseFloat(QS.get('alt'));
+    if(QS.has('yaw'))state.yaw=parseFloat(QS.get('yaw'));
+    if(QS.has('pitch'))state.pitch=parseFloat(QS.get('pitch'));
+    if(QS.has('roll'))state.roll=parseFloat(QS.get('roll'));
+    diag.textContent=errLog+'WORLD READY objects='+objects.length+
+      ' RW='+RW+'x'+RH+' gl='+(ACTIVE_GL_TERR?1:0)+' planeGL='+(ACTIVE_GL_PLANE?1:0)+
+      ' lite='+(LITE?1:0)+' soft='+(CAP.software?1:0)+' boot='+CAP.bootMs+'ms'+
+      ' renderer='+CAP.renderer+(GL_REASON?' '+GL_REASON:'');
+  }else{
+    buildMenu();$('#menu').classList.remove('hide');
+  }
+  updateDev();
+  if(AUTO&&QS.has('dev'))$('#devPanel').classList.remove('hide');
+  lastT=performance.now();
+  requestAnimationFrame(loop);
+}
+boot();
+</script>
+</body>
+</html>

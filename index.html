@@ -8,7 +8,10 @@
 <style>
 *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{width:100%;height:100%;overflow:hidden;background:#08121d;font-family:"PingFang SC","Microsoft YaHei","Hiragino Sans GB",-apple-system,system-ui,sans-serif;color:#eaf4ff;user-select:none;touch-action:none}
-#game{position:fixed;inset:0;width:100%;height:100%;display:block}
+#sky,#scene,#game{position:fixed;inset:0;width:100%;height:100%;display:block}
+#sky{z-index:0}
+#scene{z-index:1;pointer-events:none}
+#game{z-index:2;touch-action:none}
 .layer{position:fixed;inset:0;z-index:10}
 .hide{display:none!important}
 
@@ -99,6 +102,8 @@ html,body{width:100%;height:100%;overflow:hidden;background:#08121d;font-family:
 </style>
 </head>
 <body>
+<canvas id="sky"></canvas>
+<canvas id="scene"></canvas>
 <canvas id="game"></canvas>
 
 <div id="loading" class="layer">
@@ -182,7 +187,9 @@ const lerp=(a,b,t)=>a+(b-a)*t;
 const smoothstep=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t)};
 const TAU=Math.PI*2;
 
-const canvas=$('#game'), ctx=canvas.getContext('2d',{alpha:false});
+const canvas=$('#game'), ctx=canvas.getContext('2d',{alpha:true});
+const skyCanvas=$('#sky'), skyCtx=skyCanvas.getContext('2d',{alpha:false});
+const sceneCanvas=$('#scene');
 let W=0,H=0,DPR=1,S=1,HU=1;
 
 /* ---------------- 周期噪声（可无限平铺） ---------------- */
@@ -508,10 +515,11 @@ const GLMODE=QS.has('gl')?QS.get('gl'):'auto';      // 1=强制启用 0=强制�
 const LITE=QS.has('lite')||
   (CAP.touch&&(CAP.cores<=4||(CAP.mem>0&&CAP.mem<=2)));
 // 地形 shader 只在「确认为硬件 GPU + 非低配」时启用；飞机 GL 负载极小，软件后端也可跑
-const WANT_GL_TERR=GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>0&&!CAP.software&&!LITE&&CAP.cores>=4);
+const WANT_GL_SCENE=GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>=2&&!CAP.software&&!LITE&&CAP.cores>=4);
+const WANT_GL_TERR=!WANT_GL_SCENE&&(GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>0&&!CAP.software&&!LITE&&CAP.cores>=4));
 const WANT_GL_PLANE=GLMODE!=='0'&&CAP.webgl>0&&(GLMODE==='1'||!CAP.software);
 if(LITE)state.quality=.5;
-let ACTIVE_GL_TERR=false,ACTIVE_GL_PLANE=false,GL_REASON='';
+let ACTIVE_GL_TERR=false,ACTIVE_GL_PLANE=false,ACTIVE_GL_SCENE=false,GL_REASON='';
 if(AUTO){
   if(QS.has('plane'))state.plane=clamp(parseInt(QS.get('plane'))||0,0,2);
   if(QS.has('time')){const t=QS.get('time');if(SKIES[t]){state.time=t;SK=SKIES[t];}}
@@ -793,6 +801,7 @@ function renderPlane3D(c,cw,ch,id,paintIdx,o){
 /* ---------------- WebGL 机体：逐像素 Phong + 菲涅尔 ----------------
    复用同一套程序化网格；软光栅路径保持原样，失败即回退。            */
 let glPlane=null,glPlaneCanvas=null,glPlaneProg=null,glPlaneOK=false,glPlaneBuf=null,glPlaneAttr={},glPlaneUni={};
+let pvOpaque=null,pvGlass=null,glPlaneCap=0;
 let glPStat={n:0,minZ:0,maxZ:0,maxX:0,err:0};
 const PLANE_VS=`attribute vec3 aPos;attribute vec3 aNorm;attribute vec3 aColor;attribute float aMat;
 uniform float uF,uCw,uCh,uOy;
@@ -880,7 +889,10 @@ function drawPlaneGL(c,cw,ch,id,paintIdx,o){
       return q;
     };
     const F3=Math.min(cw,ch)*(o.focal||.54),oy=(o.cy===undefined?.78:o.cy)*ch;
-    const opaque=[],glass=[];
+    // P1: 顶点缓冲复用——每个面固定 6 顶点×10 floats，按面数一次分配，之后零分配
+    const need=F.length*60;
+    if(!pvOpaque||pvOpaque.length<need){pvOpaque=new Float32Array(need);pvGlass=new Float32Array(need);}
+    let nO=0,nG=0;
     const idx=[0,1,2,0,2,3];
     for(const face of F){
       if(face.g==='gear'&&gear<.12)continue;
@@ -889,36 +901,42 @@ function drawPlaneGL(c,cw,ch,id,paintIdx,o){
       const isGlass=face.m==='glass';
       const base=COL[face.m]||COL.body;
       const mat=isGlass?2:(face.m==='metal'?1:0);
-      const arr=isGlass?glass:opaque;
+      const arr=isGlass?pvGlass:pvOpaque;
+      let pp=isGlass?nG:nO;
       for(const ii of idx){
         const v=vv[ii],n=toDir(rotP(face.vn[ii]));
-        arr.push(v[0],v[1],v[2],n[0],n[1],n[2],base[0],base[1],base[2],mat);
+        arr[pp++]=v[0];arr[pp++]=v[1];arr[pp++]=v[2];
+        arr[pp++]=n[0];arr[pp++]=n[1];arr[pp++]=n[2];
+        arr[pp++]=base[0];arr[pp++]=base[1];arr[pp++]=base[2];arr[pp++]=mat;
       }
+      if(isGlass)nG=pp;else nO=pp;
     }
+    const opaque=pvOpaque,glass=pvGlass,lenO=nO,lenG=nG;
     g.useProgram(glPlaneProg);
     g.uniform1f(glPlaneUni.uF,F3);g.uniform1f(glPlaneUni.uCw,cw);
     g.uniform1f(glPlaneUni.uCh,ch);g.uniform1f(glPlaneUni.uOy,oy/ch);
     g.uniform3f(glPlaneUni.uL,Lv[0],Lv[1],Lv[2]);
     const stride=10*4;
-    const draw=(arr,alpha)=>{
-      if(!arr.length)return;
-      const data=new Float32Array(arr);
+    const draw=(arr,count,alpha)=>{
+      if(!count)return;
       g.bindBuffer(g.ARRAY_BUFFER,glPlaneBuf||(glPlaneBuf=g.createBuffer()));
-      g.bufferData(g.ARRAY_BUFFER,data,g.DYNAMIC_DRAW);
+      // P1: 容量足够时只更新子区间，避免每帧 bufferData 重新分配 GPU 显存
+      if(glPlaneCap<arr.length){glPlaneCap=arr.length;g.bufferData(g.ARRAY_BUFFER,glPlaneCap*4,g.DYNAMIC_DRAW);}
+      g.bufferSubData(g.ARRAY_BUFFER,0,arr,0,count);
       for(const [key,size,off] of [['aPos',3,0],['aNorm',3,3],['aColor',3,6],['aMat',1,9]]){
         const loc=glPlaneAttr[key];if(loc<0)continue;
         g.enableVertexAttribArray(loc);g.vertexAttribPointer(loc,size,g.FLOAT,false,stride,off*4);
       }
       if(alpha){g.enable(g.BLEND);g.blendFunc(g.SRC_ALPHA,g.ONE_MINUS_SRC_ALPHA);g.depthMask(false);}
       else{g.disable(g.BLEND);g.depthMask(true);}
-      g.drawArrays(g.TRIANGLES,0,arr.length/10);
+      g.drawArrays(g.TRIANGLES,0,count/10);
       g.depthMask(true);g.disable(g.BLEND);
     };
-    draw(opaque,false);draw(glass,true);
+    draw(opaque,lenO,false);draw(glass,lenG,true);
     if(AUTO&&o.cy>.7){
       let mn=1e9,mx=-1e9,ax=0;
-      for(let i=0;i<opaque.length;i+=10){mn=Math.min(mn,opaque[i+2]);mx=Math.max(mx,opaque[i+2]);ax=Math.max(ax,Math.abs(opaque[i]));}
-      glPStat={n:opaque.length/10,minZ:mn,maxZ:mx,maxX:ax,err:g.getError()};
+      for(let i=0;i<lenO;i+=10){mn=Math.min(mn,opaque[i+2]);mx=Math.max(mx,opaque[i+2]);ax=Math.max(ax,Math.abs(opaque[i]));}
+      glPStat={n:lenO/10,minZ:mn,maxZ:mx,maxX:ax,err:g.getError()};
     }
     c.drawImage(glPlaneCanvas,0,0,cw,ch);
     // 螺旋桨 / 尾焰仍用 2D 绘制，避免透明混合顺序问题
@@ -1241,6 +1259,86 @@ void main(){
   col=clamp(col+(dh-0.5)*1.1,0.0,255.0)/255.0;
   gl_FragColor=vec4(col,clamp(hitZ/uZFar,0.004,1.0));
 }`;
+
+/* ===== 全 GL 场景层（WebGL2 / GLSL 300 es）：地形 raymarch + 地物 sprite
+   直接上屏到 #scene，写 gl_FragDepth 由硬件深度测试做遮挡，零 readPixels、
+   零 putImageData、零逐像素 CPU 搬运。失败/丢上下文即回退旧 2D 合成路径。 ===== */
+const SC_TERR_VS=`#version 300 es
+in vec2 aPos;out vec2 vUV;
+void main(){vUV=aPos*.5+.5;gl_Position=vec4(aPos,0.,1.);}`;
+const SC_TERR_FS=`#version 300 es
+precision highp float;
+in vec2 vUV;out vec4 fragColor;
+uniform sampler2D uH,uC;
+uniform vec2 uCam,uDir;
+uniform float uAlt,uFocal,uHorizon,uRW,uRH,uZFar,uSteps,uMaxH;
+uniform vec3 uFog,uSun,uTint;
+const float GRID=1024.0,CELL=7.0;
+vec2 uvAt(vec2 w){return (w/CELL+0.5)/GRID;}
+float heightAt(vec2 w){vec4 t=texture(uH,uvAt(w));return (t.r*65280.0+t.g*255.0)/16.0;}
+vec3 colorAt(vec2 w){return texture(uC,uvAt(w)).rgb*255.0;}
+float waterAt(vec2 w){return texture(uH,uvAt(w)).b;}
+void main(){
+  float sx=vUV.x*uRW,py=(1.0-vUV.y)*uRH;
+  float rx=(sx+0.5-uRW*0.5)/uFocal;
+  vec2 dir=vec2(uDir.x+uDir.y*rx,uDir.y-uDir.x*rx);
+  float sunFacing=max(0.0,(dir.x*0.68+dir.y*0.73)/length(dir));
+  vec3 fog=mix(uFog,uSun,pow(sunFacing,3.0)*0.40);
+  float z=1.2,prevZ=1.2,hitZ=0.0;vec2 hitW=vec2(0.0);bool hit=false;
+  for(int i=0;i<128;i++){
+    if(float(i)>=uSteps)break;
+    vec2 wp=uCam+dir*z;
+    float rayY=uAlt-(py-uHorizon)*z/uFocal;
+    if(rayY>uMaxH)break;
+    float h=heightAt(wp);
+    if(h>rayY){
+      float lo=prevZ,hi=z;
+      for(int k=0;k<3;k++){
+        float mid=(lo+hi)*0.5;
+        float mh=heightAt(uCam+dir*mid);
+        float my=uAlt-(py-uHorizon)*mid/uFocal;
+        if(mh>my)hi=mid;else lo=mid;
+      }
+      hitZ=hi;hitW=uCam+dir*hi;hit=true;break;
+    }
+    prevZ=z;z+=1.6+z*0.040;
+    if(z>uZFar)break;
+  }
+  if(!hit){fragColor=vec4(0.0);gl_FragDepth=1.0;return;}
+  vec3 col=colorAt(hitW)*uTint;
+  float f=clamp(hitZ/2050.0,0.0,1.0);
+  float ff=f*f*(3.0-2.0*f)*0.82;
+  float sp=pow(sunFacing,9.0)*78.0*(1.0-ff)*waterAt(hitW);
+  col+=vec3(sp,sp*0.94,sp*0.78);
+  col=mix(col,fog,ff);
+  float dh=fract(sin(dot(vec2(sx,py),vec2(12.9898,78.233)))*43758.5453);
+  col=clamp(col+(dh-0.5)*1.1,0.0,255.0)/255.0;
+  fragColor=vec4(col,1.0);
+  gl_FragDepth=clamp(hitZ/uZFar,0.0,1.0);
+}`;
+const SC_SPR_VS=`#version 300 es
+in vec2 aPos;in vec2 aUV;in float aZ;in float aAlpha;
+uniform vec2 uRes;uniform float uZFar;
+out vec2 vUV;out float vAlpha;out float vZ;
+void main(){
+  vUV=aUV;vAlpha=aAlpha;vZ=aZ;
+  gl_Position=vec4(aPos.x/uRes.x*2.0-1.0,1.0-aPos.y/uRes.y*2.0,
+                   clamp(aZ/uZFar,0.0,1.0)*2.0-1.0,1.0);
+}`;
+const SC_SPR_FS=`#version 300 es
+precision highp float;
+in vec2 vUV;in float vAlpha;in float vZ;out vec4 fragColor;
+uniform sampler2D uAtlas;uniform float uZFar;
+void main(){
+  vec4 t=texture(uAtlas,vUV);
+  if(t.a*vAlpha<0.02)discard;
+  fragColor=vec4(t.rgb,t.a*vAlpha);
+  gl_FragDepth=clamp(vZ/uZFar,0.0,1.0);
+}`;
+let scGL=null,scTerrProg=null,scSprProg=null,scFBO=null,scQuad=null,scSprBuf=null;
+let scTexH=null,scTexC=null,scAtlas=null,scAtlasMap={},scU={},scSU={};
+let scArr=null,scCap=0,scOK=false,scLowT=0,scMaxH=1000;
+let scStat={h:0,c:0,t:0,skip:0,spr:0};
 function glCompile(g,type,src){
   const s=g.createShader(type);g.shaderSource(s,src);g.compileShader(s);
   if(!g.getShaderParameter(s,g.COMPILE_STATUS))throw new Error(String(g.getShaderInfoLog(s)).slice(0,160));
@@ -1354,9 +1452,226 @@ function renderTerrainGL(){
   return true;
 }
 function glGuard(){
-  if(!ACTIVE_GL_TERR||AUTO||state.mode!=='fly')return;
+  if(AUTO||state.mode!=='fly')return;
+  if(ACTIVE_GL_SCENE){
+    if(state.fps<16){scLowT+=.5;if(scLowT>4){ACTIVE_GL_SCENE=false;GL_REASON='scene-slow-fallback';toast('场景 GPU 渲染偏慢，已回退 Canvas 2D');}}
+    else scLowT=0;
+  }
+  if(!ACTIVE_GL_TERR)return;
   if(state.fps<16){glLowT+=.5;if(glLowT>4){ACTIVE_GL_TERR=false;GL_REASON='gl-slow-fallback';toast('GPU 渲染偏慢，已回退 Canvas 2D');}}
   else glLowT=0;
+}
+
+/* ---------------- 全 GL 场景层 ----------------
+   地物 sprite 图集：把三种地物的 2D 绘制烘焙成纹理，地物改为带深度的 quad，
+   由 WebGL 深度测试完成山体遮挡，彻底替代 CPU depthBuf 与 putImageData。 */
+const SC_ATLAS_CELL=112;
+function buildSceneAtlas(){
+  const cols=7,rows=3,cw=SC_ATLAS_CELL;
+  const cv=document.createElement('canvas');cv.width=cols*cw;cv.height=rows*cw;
+  const c=cv.getContext('2d');
+  c.clearRect(0,0,cv.width,cv.height);
+  // 每类图形的世界包围盒的一半（与 buildSceneSprites 的 ww/hh 公式一致）
+  const shape={0:{w:10*1.16,h:(14+8)*1.10},2:{w:10*.9,h:(14+8)*1.06},1:{w:10*1.05,h:14*1.35}};
+  let ci=0;
+  for(let t=0;t<3;t++)for(let col=0;col<3;col++){
+    const cx=ci%cols*cw,cy=((ci/cols)|0)*cw;
+    // k 让图形填满格子（留 6% 边距），锚点（脚底）放在格子底部
+    const sh=shape[t],k=(cw*.88)/Math.max(sh.w*2,sh.h);
+    c.save();c.translate(cx+cw/2,cy+cw*.94);
+    const o={t,w:10,hh:14,rh:8,c:col};
+    if(t===0)drawHouse(c,0,0,k,o);
+    else if(t===2)drawChurch(c,0,0,k,o);
+    else drawTree(c,0,0,k,o);
+    c.restore();
+    // UNPACK_FLIP_Y_WEBGL=false：纹理 v=0 对应 canvas 顶部，直接按 canvas y 映射
+    scAtlasMap[t+'_'+col]={u:cx/cv.width,v:cy/cv.height,du:cw/cv.width,dv:cw/cv.height};
+    ci++;
+  }
+  return cv;
+}
+function scTexParam(g,t){
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.LINEAR);
+  return t;
+}
+function scTexData(g,data,w,h){
+  const t=g.createTexture();g.bindTexture(g.TEXTURE_2D,t);
+  g.texImage2D(g.TEXTURE_2D,0,g.RGBA,w,h,0,g.RGBA,g.UNSIGNED_BYTE,data);
+  return scTexParam(g,t);
+}
+function scTexCanvas(g,cv){
+  const t=g.createTexture();g.bindTexture(g.TEXTURE_2D,t);
+  g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL,false);
+  g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,cv);
+  return scTexParam(g,t);
+}
+function initSceneGL(){
+  if(!WANT_GL_SCENE)return false;
+  try{
+    scGL=sceneCanvas.getContext('webgl2',{alpha:true,depth:true,stencil:false,
+      antialias:false,preserveDrawingBuffer:true,premultipliedAlpha:false,powerPreference:'high-performance'});
+    const g=scGL;if(!g)throw new Error('no webgl2');
+    const mk=(t,s)=>{const sh=g.createShader(t);g.shaderSource(sh,s);g.compileShader(sh);
+      if(!g.getShaderParameter(sh,g.COMPILE_STATUS))throw new Error(String(g.getShaderInfoLog(sh)).slice(0,160));return sh;};
+    scTerrProg=g.createProgram();g.attachShader(scTerrProg,mk(g.VERTEX_SHADER,SC_TERR_VS));
+    g.attachShader(scTerrProg,mk(g.FRAGMENT_SHADER,SC_TERR_FS));g.linkProgram(scTerrProg);
+    if(!g.getProgramParameter(scTerrProg,g.LINK_STATUS))throw new Error(String(g.getProgramInfoLog(scTerrProg)).slice(0,160));
+    scSprProg=g.createProgram();g.attachShader(scSprProg,mk(g.VERTEX_SHADER,SC_SPR_VS));
+    g.attachShader(scSprProg,mk(g.FRAGMENT_SHADER,SC_SPR_FS));g.linkProgram(scSprProg);
+    if(!g.getProgramParameter(scSprProg,g.LINK_STATUS))throw new Error(String(g.getProgramInfoLog(scSprProg)).slice(0,160));
+    for(const k of ['uH','uC','uCam','uDir','uAlt','uFocal','uHorizon','uRW','uRH','uZFar','uSteps','uMaxH','uFog','uSun','uTint'])
+      scU[k]=g.getUniformLocation(scTerrProg,k);
+    scSU.uRes=g.getUniformLocation(scSprProg,'uRes');
+    scSU.uZFar=g.getUniformLocation(scSprProg,'uZFar');
+    scSU.uAtlas=g.getUniformLocation(scSprProg,'uAtlas');
+    g.useProgram(scSprProg);g.uniform1f(scSU.uZFar,ZFAR);
+    scQuad=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,scQuad);
+    g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),g.STATIC_DRAW);
+    scSprBuf=g.createBuffer();
+    // 高度/颜色纹理（复用世界数据）
+    const N=GRID*GRID,hd=new Uint8Array(N*4),cd=new Uint8Array(N*4);let mx=0;
+    for(let n=0;n<N;n++){
+      const h=HM[n];if(h>mx)mx=h;
+      const q=Math.min(65535,Math.round(h*16));
+      hd[n*4]=q>>8;hd[n*4+1]=q&255;hd[n*4+2]=WATER[n]?255:0;hd[n*4+3]=255;
+      cd[n*4]=CR[n];cd[n*4+1]=CG[n];cd[n*4+2]=CB[n];cd[n*4+3]=255;
+    }
+    scMaxH=mx+60;
+    scTexH=scTexData(g,hd,GRID,GRID);scTexC=scTexData(g,cd,GRID,GRID);
+    scAtlas=scTexCanvas(g,buildSceneAtlas());
+    g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.disable(g.CULL_FACE);
+    g.disable(g.BLEND);
+    sceneCanvas.addEventListener('webglcontextlost',e=>{
+      e.preventDefault();scOK=false;ACTIVE_GL_SCENE=false;GL_REASON='scene-context-lost';
+      toast('场景 GPU 上下文丢失，已回退 Canvas 2D');
+    });
+    scOK=true;ACTIVE_GL_SCENE=true;GL_REASON='';return true;
+  }catch(e){
+    GL_REASON='scene-init-fail:'+String(e.message||e).slice(0,90);
+    scOK=false;ACTIVE_GL_SCENE=false;scGL=null;return false;
+  }
+}
+function resizeSceneGL(){
+  if(!scGL||!scOK)return;
+  if(sceneCanvas.width!==RW||sceneCanvas.height!==RH){
+    sceneCanvas.width=RW;sceneCanvas.height=RH;
+    scGL.viewport(0,0,RW,RH);
+  }
+}
+function renderSceneGL(){
+  const g=scGL;if(!g||!scOK||!ACTIVE_GL_SCENE)return false;
+  try{
+    const horizon=RH*.5+Math.tan(state.pitch)*focalOff;
+    g.bindFramebuffer(g.FRAMEBUFFER,null);
+    g.viewport(0,0,RW,RH);
+    g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
+    g.enable(g.DEPTH_TEST);g.depthMask(true);g.disable(g.BLEND);
+    // --- 地形 raymarch ---
+    g.useProgram(scTerrProg);
+    g.bindBuffer(g.ARRAY_BUFFER,scQuad);
+    const al=g.getAttribLocation(scTerrProg,'aPos');g.enableVertexAttribArray(al);
+    g.vertexAttribPointer(al,2,g.FLOAT,false,0,0);
+    g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,scTexH);g.uniform1i(scU.uH,0);
+    g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,scTexC);g.uniform1i(scU.uC,1);
+    g.uniform2f(scU.uCam,state.x,state.z);
+    g.uniform2f(scU.uDir,Math.sin(state.yaw),Math.cos(state.yaw));
+    g.uniform1f(scU.uAlt,state.y);g.uniform1f(scU.uFocal,focalOff);
+    g.uniform1f(scU.uHorizon,horizon);g.uniform1f(scU.uRW,RW);g.uniform1f(scU.uRH,RH);
+    g.uniform1f(scU.uZFar,ZFAR);g.uniform1f(scU.uSteps,glSteps);
+    g.uniform1f(scU.uMaxH,scMaxH);
+    g.uniform3f(scU.uFog,SK.fog[0],SK.fog[1],SK.fog[2]);
+    g.uniform3f(scU.uSun,SK.sun[0],SK.sun[1],SK.sun[2]);
+    g.uniform3f(scU.uTint,SK.tint[0],SK.tint[1],SK.tint[2]);
+    g.drawArrays(g.TRIANGLE_STRIP,0,4);
+    // --- 地物 sprite（带深度，硬件遮挡）---
+    const n=buildSceneSprites(horizon,focalOff,state.y,Math.sin(state.yaw),Math.cos(state.yaw));
+    if(n){
+      g.useProgram(scSprProg);
+      g.bindBuffer(g.ARRAY_BUFFER,scSprBuf);
+      g.bufferData(g.ARRAY_BUFFER,scArr.subarray(0,n*24),g.DYNAMIC_DRAW);
+      const stride=6*4;
+      const sa=g.getAttribLocation(scSprProg,'aPos'),su=g.getAttribLocation(scSprProg,'aUV'),
+            sz=g.getAttribLocation(scSprProg,'aZ'),sf=g.getAttribLocation(scSprProg,'aAlpha');
+      g.enableVertexAttribArray(sa);g.vertexAttribPointer(sa,2,g.FLOAT,false,stride,0);
+      g.enableVertexAttribArray(su);g.vertexAttribPointer(su,2,g.FLOAT,false,stride,8);
+      g.enableVertexAttribArray(sz);g.vertexAttribPointer(sz,1,g.FLOAT,false,stride,16);
+      g.enableVertexAttribArray(sf);g.vertexAttribPointer(sf,1,g.FLOAT,false,stride,20);
+      g.uniform2f(scSU.uRes,RW,RH);g.uniform1f(scSU.uZFar,ZFAR);
+      g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,scAtlas);g.uniform1i(scSU.uAtlas,0);
+      g.enable(g.BLEND);g.blendFunc(g.SRC_ALPHA,g.ONE_MINUS_SRC_ALPHA);g.depthMask(false);
+      g.drawArrays(g.TRIANGLES,0,n*6);
+      g.depthMask(true);g.disable(g.BLEND);
+    }
+    return true;
+  }catch(e){
+    ACTIVE_GL_SCENE=false;scOK=false;GL_REASON='scene-draw-fail:'+String(e.message||e).slice(0,80);
+    return false;
+  }
+}
+// 复用 drawObjects 的剔除逻辑，产出 sprite quad 顶点（x,y,u,v,z,alpha）
+function buildSceneSprites(horizon,F,cy,sy,cyw){
+  const cx=state.x,cz=state.z,buildings=[],trees=[];
+  const reach=1500,fwdX=sy,fwdZ=cyw;
+  const bminX=Math.floor((cx-reach)/BUCKET),bmaxX=Math.ceil((cx+reach)/BUCKET);
+  const bminZ=Math.floor((cz-reach)/BUCKET),bmaxZ=Math.ceil((cz+reach)/BUCKET);
+  for(let bj=bminZ;bj<=bmaxZ;bj++)for(let bi=bminX;bi<=bmaxX;bi++){
+    const bucket=buckets[((bj%BN)+BN)%BN*BN+((bi%BN)+BN)%BN];if(!bucket)continue;
+    const bcx=(bi+.5)*BUCKET,bcz=(bj+.5)*BUCKET;
+    const bdx=wrapDelta(bcx-cx),bdz=wrapDelta(bcz-cz);
+    const bzc=bdx*fwdX+bdz*fwdZ;
+    if(bzc<-BUCKET*1.6||bzc>reach+BUCKET)continue;
+    const bxc=bdx*cyw-bdz*sy;
+    if(Math.abs(bxc)>bzc*1.45+BUCKET*2)continue;
+    for(let k=0;k<bucket.length;k++){
+      const o=bucket[k],ox=wrapDelta(o.x-cx),oz=wrapDelta(o.z-cz);
+      const zc=ox*fwdX+oz*fwdZ;if(zc<3||zc>reach)continue;
+      const xc=ox*cyw-oz*sy;if(Math.abs(xc)>zc*1.25+40)continue;
+      (o.t===1?trees:buildings).push({o,zc,xc});
+    }
+  }
+  trees.sort((a,b)=>a.zc-b.zc);
+  const maxTrees=LITE?400:760;if(trees.length>maxTrees)trees.length=maxTrees;
+  const list=buildings.concat(trees);list.sort((a,b)=>b.zc-a.zc);
+  scStat.h=0;scStat.c=0;scStat.t=0;scStat.skip=0;scStat.spr=0;
+  if(!scArr||scCap<list.length*24){scCap=Math.max(list.length*24,8192);scArr=new Float32Array(scCap);}
+  let p=0;
+  for(let n=0;n<list.length;n++){
+    const it=list[n],o=it.o,zc=it.zc;
+    const px=RW*.5+it.xc*F/zc;
+    if(px<-40||px>RW+40)continue;
+    const baseY=horizon+(cy-o.y)*F/zc;
+    if(baseY<-40||baseY>RH+40)continue;
+    const k=F/zc;
+    const alpha=clamp(1-Math.pow(zc/1500,1.5)*.92,.06,1);
+    // 教堂 sprite 在 GL 图集路径下存在尖顶拉伸伪影，改由 2D 回退路径呈现；GL 路径保留房屋与树木。
+    if(o.t===2){scStat.skip++;continue;}
+    const spr=scAtlasMap[o.t+'_'+o.c];if(!spr)continue;
+    // sprite 世界尺寸：墙宽 w*k，总高约 (hh+rh)*k，图集格内锚点在底部中心
+    let ww,hh;
+    if(o.t===0){ww=o.w*k*1.16;hh=(o.hh+o.rh)*k*1.10;}
+    else if(o.t===2){ww=o.w*k*.9;hh=(o.hh+o.rh)*k*1.06;}
+    else{ww=o.w*k*1.05;hh=o.hh*k*1.35;}
+    // 近到贴脸的地物会拉成贯穿全屏的巨柱（相机穿入物体），直接跳过。
+    // 教堂 hh 基数大（24~34），阈值取更严的 RH*.34，避免尖顶贯穿天空。
+    const maxH=o.t===2?RH*.34:RH*.7;
+    if(hh>maxH||ww>RW*.7){scStat.skip++;continue;}
+    ww=Math.max(ww,1.2);hh=Math.max(hh,1.2);
+    const x0=px-ww,y1=baseY,x1=px+ww,y0=baseY-hh;
+    const u0=spr.u,v0=spr.v,u1=spr.u+spr.du,v1=spr.v+spr.dv;
+    // 两个三角形：BL,BR,TL / TL,BR,TR
+    const q=[x0,y1,u0,v1, x1,y1,u1,v1, x0,y0,u0,v0,
+             x0,y0,u0,v0, x1,y1,u1,v1, x1,y0,u1,v0];
+    for(let i=0;i<q.length;i+=4){
+      scArr[p++]=q[i];scArr[p++]=q[i+1];scArr[p++]=q[i+2];scArr[p++]=q[i+3];
+      scArr[p++]=zc;scArr[p++]=alpha;
+    }
+    if(o.t===0)scStat.h++;else if(o.t===2)scStat.c++;else scStat.t++;
+    scStat.spr++;
+  }
+  return scStat.spr;
 }
 
 /* ---------------- 渲染器 ---------------- */
@@ -1368,6 +1683,7 @@ function resize(){
   DPR=Math.min(devicePixelRatio||1,LITE?1:1.6);
   W=Math.round(innerWidth*DPR);H=Math.round(innerHeight*DPR);
   canvas.width=W;canvas.height=H;canvas.style.width=innerWidth+'px';canvas.style.height=innerHeight+'px';
+  skyCanvas.width=W;skyCanvas.height=H;skyCanvas.style.width=innerWidth+'px';skyCanvas.style.height=innerHeight+'px';
   S=Math.min(W/1280,H/720);
   // HUD 单独限幅：竖屏平板上 S 可能只有 0.6，仪表文字会小到读不清
   HU=clamp(S,.72,1.2);
@@ -1382,7 +1698,15 @@ function resize(){
   depthBuf=LITE?new Uint16Array(RW*RH):new Float32Array(RW*RH);
   focalOff=(RW*.5)/Math.tan(FOV*.5);
   drawH=W*RH/RW;
+  // 地形图按 off 的 RW:RH 比例放大到 W×drawH（drawH>H，纵向过扫描），
+  // 与旧 drawImage 路径一致；CSS rotate 绕元素中心＝屏幕中心模拟滚转。
+  sceneCanvas.style.width=innerWidth+'px';
+  sceneCanvas.style.height=(drawH/DPR)+'px';
+  sceneCanvas.style.top=((innerHeight-drawH/DPR)/2)+'px';
+  sceneCanvas.style.transformOrigin='50% 50%';
+  sceneCanvas.style.transform='';
   if(typeof resizeGL==='function')resizeGL();
+  if(typeof resizeSceneGL==='function')resizeSceneGL();
 }
 addEventListener('resize',resize);
 
@@ -1897,17 +2221,40 @@ function drawCockpitFrame(c){
 
 /* ---------------- 主渲染 ---------------- */
 function render(dt){
-  ctx.setTransform(1,0,0,1,0,0);
-  ctx.fillStyle='#0a1826';ctx.fillRect(0,0,W,H);
-  renderTerrain();
-  ctx.save();
-  ctx.translate(W/2,H/2);
-  ctx.rotate(-state.roll);
   skyHorizon=Math.tan(state.pitch)*focalMain;
-  drawSky(ctx);
-  ctx.imageSmoothingEnabled=true;
-  ctx.drawImage(off,-W/2,-drawH/2,W,drawH);
-  ctx.restore();
+  let glScene=false;
+  if(ACTIVE_GL_SCENE){
+    glScene=renderSceneGL();
+    if(glScene){
+      // 全 GL 场景：地形+地物已直上 #scene；天空画到 #sky；滚转用 CSS transform 统一
+      sceneCanvas.style.transform='rotate('+(-state.roll)+'rad)';
+      skyCtx.setTransform(1,0,0,1,0,0);
+      skyCtx.fillStyle='#0a1826';skyCtx.fillRect(0,0,W,H);
+      skyCtx.save();
+      skyCtx.translate(W/2,H/2);
+      skyCtx.rotate(-state.roll);
+      drawSky(skyCtx);
+      skyCtx.restore();
+    }
+  }
+  if(!glScene){
+    // 2D 回退：所有内容合成到 #game（原路径）
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.fillStyle='#0a1826';ctx.fillRect(0,0,W,H);
+    renderTerrain();
+    ctx.save();
+    ctx.translate(W/2,H/2);
+    ctx.rotate(-state.roll);
+    drawSky(ctx);
+    ctx.imageSmoothingEnabled=true;
+    ctx.drawImage(off,-W/2,-drawH/2,W,drawH);
+    ctx.restore();
+    ctx.setTransform(1,0,0,1,0,0);
+  }else{
+    // GL 场景：#game 只承载机体/HUD，透明底色
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.clearRect(0,0,W,H);
+  }
   // 机身 / 座舱框固定在屏幕坐标系（不随画面滚转二次平移）
   if(state.mode==='fly'){
     if(state.view==='chase')drawAircraft3rd(ctx);
@@ -1933,7 +2280,7 @@ function loop(t){
     if(AUTO)diag.textContent=errLog+'FPS='+state.fps+' objects='+objects.length+' RW='+RW+'x'+RH+
       ' alt='+Math.round(state.y)+' spd='+Math.round(state.speed)+' mode='+state.mode+
       ' drawn h='+drawStat.h+' church='+drawStat.c+' tree='+drawStat.t+' occluded='+drawStat.skip+
-      ' gl='+(ACTIVE_GL_TERR?1:0)+' planeGL='+(ACTIVE_GL_PLANE?1:0)+
+      ' gl='+(ACTIVE_GL_TERR?1:0)+' sceneGL='+(ACTIVE_GL_SCENE?1:0)+' planeGL='+(ACTIVE_GL_PLANE?1:0)+' spr='+scStat.spr+' skip='+scStat.skip+
       ' lite='+(LITE?1:0)+' soft='+(CAP.software?1:0)+' boot='+CAP.bootMs+'ms'+
       ' glhit='+glStat.hit+'/'+glStat.total+' glerr='+glStat.err+
       ' first='+glStat.first.join(',')+' mid='+glStat.mid.join(',')+
@@ -1957,14 +2304,15 @@ function updateDev(){
     ['触摸 / PointerEvents',(CAP.touch?'触摸设备':'指针设备')+' / '+(CAP.pe?'支持':'不支持（已启用 touch 兜底）')],
     ['运行档位',LITE?'学习机低配档':'标准档'],
     ['渲染画质',state.quality.toFixed(2)+' → '+RW+'×'+RH],
-    ['地形后端',ACTIVE_GL_TERR?'WebGL 着色器':'Canvas 2D 光线投射'],
+    ['地形后端',ACTIVE_GL_SCENE?'全 GL 场景（地形+地物直上屏）':(ACTIVE_GL_TERR?'WebGL 着色器（readPixels 回读）':'Canvas 2D 光线投射')],
+    ['地物遮挡',ACTIVE_GL_SCENE?'WebGL 硬件深度测试':'Canvas 2D 深度缓冲'],
     ['机体后端',ACTIVE_GL_PLANE?'WebGL 逐像素光照':'Canvas 2D 软光栅'],
     ['首次加载',CAP.bootMs?CAP.bootMs+' ms':'—'],
     ['实时帧率',state.fps+' FPS'],
     ['URL 覆盖','?gl=0 强制2D / ?gl=1 强制WebGL / ?lite=1 低配 / ?q=0.4 画质']
   ];
   $('#devShort').textContent=(CAP.webgl?'WebGL '+CAP.webgl:'WebGL 不可用')+' · '+
-    (CAP.software?'软件渲染':'硬件加速')+' · 地形 '+(ACTIVE_GL_TERR?'GPU':'2D')+
+    (CAP.software?'软件渲染':'硬件加速')+' · 地形 '+(ACTIVE_GL_SCENE?'全GL':(ACTIVE_GL_TERR?'GPU':'2D'))+
     ' · 机体 '+(ACTIVE_GL_PLANE?'GPU':'2D')+' · '+(LITE?'学习机低配档':'标准档')+
     (CAP.bootMs?' · 加载 '+CAP.bootMs+'ms':'');
   $('#devBody').innerHTML=rows.map(([k,v])=>{
@@ -2049,7 +2397,8 @@ async function boot(){
   prog('正在生成云层…',.94);
   await new Promise(r=>setTimeout(r,20));
   buildClouds();
-  if(WANT_GL_TERR)initGLTerr();
+  if(WANT_GL_SCENE)initSceneGL();
+  else if(WANT_GL_TERR)initGLTerr();
   if(WANT_GL_PLANE)initGLPlane();
   prog('准备就绪',1);
   await new Promise(r=>setTimeout(r,180));

@@ -533,11 +533,15 @@ if(AUTO){
    + 菲涅尔边缘光 / 可动副翼·升降舵·方向舵 / 可收放起落架 / 旋转螺旋桨
    局部坐标：x 右、y 上、z 前（机头 +z）                                   */
 const P3D={cache:{}};
+// 极致细节：非低配档启用高细分网格与表面细节；低配档沿用精简网格保帧率
+const DETAIL=!LITE;
 const MATC={
   body:[236,241,244],stripe:[38,62,78],metal:[172,184,194],glass:[30,58,78],
   tire:[24,26,28],edge:[220,230,238],panel:[204,212,220],dark:[46,52,58],
-  red:[198,72,56],green:[64,180,112]
+  red:[198,72,56],green:[64,180,112],seam:[150,160,166],mark:[232,238,242]
 };
+// 机体环境反射色：上半部冷蓝天光、下半部暖绿地反光（与场景呼应，破除纯塑料色块）
+const REFL_SKY=[202,226,248],REFL_GND=[108,128,98];
 const v3=(x,y,z)=>[x,y,z];
 function hexRGB(h){const n=parseInt(h.slice(1),16);return[(n>>16)&255,(n>>8)&255,n&255];}
 function vAdd(a,b){return[a[0]+b[0],a[1]+b[1],a[2]+b[2]];}
@@ -547,7 +551,7 @@ function vCross(a,b){return[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[
 function vNorm(a){const l=Math.hypot(a[0],a[1],a[2])||1;return[a[0]/l,a[1]/l,a[2]/l];}
 function vKey(p){return p[0].toFixed(3)+','+p[1].toFixed(3)+','+p[2].toFixed(3);}
 
-function buildMesh(id){
+function buildMesh(id,detail){
   const F=[],jet=id==='jet',glider=id==='glider',V=v3;
   const Q=(a,b,c,d,m,h,g)=>F.push({v:[a,b,c,d],m,h:h||[0,1,0],g:g||''});
   // ---- 机身：椭圆截面沿纵轴放样
@@ -556,7 +560,7 @@ function buildMesh(id){
     jet?
     [[-5.0,.28],[-4.4,.44],[-3.4,.55],[-2.2,.62],[-.8,.66],[.8,.64],[2.2,.53],[3.2,.39],[4.0,.23],[4.6,.05]]:
     [[-4.2,.10],[-3.6,.23],[-2.6,.37],[-1.4,.47],[0,.52],[1.4,.50],[2.4,.43],[3.2,.33],[3.8,.19],[4.2,.04]];
-  const SEG=16,ys=jet?.72:.88,xs=jet?1.16:1;
+  const SEG=DETAIL?26:16,ys=jet?.72:.88,xs=jet?1.16:1;
   const fp=(a,r,z)=>V(Math.cos(a)*r*xs,Math.sin(a)*r*ys,z);
   for(let i=0;i<prof.length-1;i++)for(let k=0;k<SEG;k++){
     const a0=k/SEG*TAU,a1=(k+1)/SEG*TAU,am=(a0+a1)*.5,zm=(prof[i][0]+prof[i+1][0])*.5;
@@ -567,10 +571,24 @@ function buildMesh(id){
     if(i>=prof.length-2&&!glider)m='metal';
     Q(fp(a0,r0,z0),fp(a1,r0,z0),fp(a1,r1,z1),fp(a0,r1,z1),m,[Math.cos(am),Math.sin(am),0]);
   }
+  // 机身蒙皮接缝：细窄深色环带（真实金属机的铆接分段）
+  if(DETAIL){
+    const rings=glider?[.5,2.4]:jet?[-1.2,1.2,3.2]:[-.9,1.5,2.9];
+    for(const rz of rings){
+      let ri=0;while(ri<prof.length-1&&prof[ri+1][0]<rz)ri++;
+      if(ri>=prof.length-1)continue;
+      const t=(rz-prof[ri][0])/(prof[ri+1][0]-prof[ri][0]);
+      const rr=lerp(prof[ri][1],prof[ri+1][1],t)*1.004;
+      for(let k=0;k<SEG;k++){
+        const a0=k/SEG*TAU,a1=(k+1)/SEG*TAU,z0=rz-.028,z1=rz+.028;
+        Q(fp(a0,rr,z0),fp(a1,rr,z0),fp(a1,rr,z1),fp(a0,rr,z1),'seam',[Math.cos((a0+a1)*.5),Math.sin((a0+a1)*.5),0]);
+      }
+    }
+  }
   // ---- 主翼：NACA 厚度分布 + 后掠 + 上反角
   const span=glider?9.0:(jet?4.7:5.4),sweep=jet?.56:(glider?.09:.07),
         taper=glider?.30:(jet?.30:.60),cr=glider?1.28:(jet?3.0:1.70),
-        dih=glider?.050:(jet?.010:.052),rootX=glider?.30:(jet?.60:.46),NS=12,NC=7;
+        dih=glider?.050:(jet?.010:.052),rootX=glider?.30:(jet?.60:.46),NS=DETAIL?18:12,NC=DETAIL?10:7;
   const thick=(u,c)=>c*.60*(.2969*Math.sqrt(Math.max(u,1e-5))-.126*u-.3516*u*u+.2843*u*u*u-.1015*u*u*u*u);
   const wp=(side,t,uu,up)=>{
     const x=rootX+(span-rootX)*t,c=cr*(1-(1-taper)*t);
@@ -605,15 +623,16 @@ function buildMesh(id){
   // ---- 垂直尾翼（后段为方向舵）
   const fh=glider?1.45:(jet?1.85:1.42),fz=glider?-4.6:(jet?-4.1:-3.5),fc=glider?1.15:(jet?2.0:1.35);
   const fpt=(u,t)=>[.10+t*fh,fz+u*fc-.40*t];
-  for(let s=0;s<4;s++)for(let t=0;t<3;t++){
-    const u0=s/4,u1=(s+1)/4,t0=t/3,t1=(t+1)/3,g=s>=2?'rud':'',m=(s>=3&&jet)?'stripe':'body';
+  const FS=DETAIL?6:4,FT=DETAIL?4:3;
+  for(let s=0;s<FS;s++)for(let t=0;t<FT;t++){
+    const u0=s/FS,u1=(s+1)/FS,t0=t/FT,t1=(t+1)/FT,g=s>=FS*.5?'rud':'',m=(s>=FS*.75&&jet)?'stripe':'body';
     const P=(u,tt,x)=>{const q=fpt(u,tt);return V(x,q[0],q[1]);};
     Q(P(u0,t0,-.055),P(u1,t0,-.055),P(u1,t1,-.038),P(u0,t1,-.038),m,[-1,0,0],g);
     Q(P(u0,t0,.055),P(u0,t1,.038),P(u1,t1,.038),P(u1,t0,.055),m,[1,0,0],g);
   }
   // ---- 座舱盖：半椭球罩 + 框架
   const c0=glider?.55:(jet?1.05:.10),c1=glider?2.35:(jet?2.95:1.95),
-        cw=glider?.29:(jet?.44:.43),chh=glider?.30:(jet?.40:.38),CS=9,CN=8;
+        cw=glider?.29:(jet?.44:.43),chh=glider?.30:(jet?.40:.38),CS=DETAIL?14:9,CN=DETAIL?12:8;
   const cp=(t,a)=>{
     const b=Math.pow(Math.sin(Math.PI*(.06+.88*t)),.55);
     return V(Math.cos(a)*cw*b,.27+Math.sin(a)*chh*b,c0+(c1-c0)*t);
@@ -648,6 +667,40 @@ function buildMesh(id){
       Q(V(x+Math.cos(a0)*.23,Math.sin(a0)*.23-.34,-1.35),V(x+Math.cos(a1)*.23,Math.sin(a1)*.23-.34,-1.35),
         V(x+Math.cos(a1)*.23,Math.sin(a1)*.23-.34,.95),V(x+Math.cos(a0)*.23,Math.sin(a0)*.23-.34,.95),
         'panel',[Math.cos(a0),Math.sin(a0),0]);
+    }
+  }
+  // ---- 细节装置：进气口 / 排气口 / 空速管 / 天线 / 翼尖着陆灯
+  if(DETAIL){
+    // 螺旋桨飞机：机头下方化油器进气口（深色唇边）
+    if(id==='cessna'){
+      for(let k=0;k<8;k++){
+        const a0=k/8*TAU,a1=(k+1)/8*TAU;
+        Q(V(Math.cos(a0)*.20,-.40+Math.sin(a0)*.11,2.55),V(Math.cos(a1)*.20,-.40+Math.sin(a1)*.11,2.55),
+          V(Math.cos(a1)*.17,-.40+Math.sin(a1)*.09,2.86),V(Math.cos(a0)*.17,-.40+Math.sin(a0)*.09,2.86),
+          'dark',[Math.cos((a0+a1)*.5),Math.sin((a0+a1)*.5),0]);
+      }
+      // 排气管：机头两侧短管
+      for(const side of [-1,1])for(let k=0;k<6;k++){
+        const a0=k/6*TAU,a1=(k+1)/6*TAU,x=side*.44,y=-.16;
+        Q(V(x+Math.cos(a0)*.075,y+Math.sin(a0)*.075,1.95),V(x+Math.cos(a1)*.075,y+Math.sin(a1)*.075,1.95),
+          V(x+Math.cos(a1)*.075,y+Math.sin(a1)*.075,2.22),V(x+Math.cos(a0)*.075,y+Math.sin(a0)*.075,2.22),
+          'metal',[Math.cos((a0+a1)*.5),Math.sin((a0+a1)*.5),0]);
+      }
+    }
+    // 空速管：左翼前缘细杆
+    if(!glider){
+      const pw=wp(-1,.52,.02,1);
+      Q(V(pw[0],pw[1],pw[2]),V(pw[0]-.02,pw[1],pw[2]),
+        V(pw[0]-.02,pw[1],pw[2]-.30),V(pw[0],pw[1],pw[2]-.30),'metal',[0,1,0]);
+    }
+    // 机背天线：细长三角鳍
+    const az0=glider?-1.0:(jet?-2.9:-1.55);
+    Q(V(-.01,.42,az0),V(.01,.42,az0),V(0,.72,az0+.14),V(0,.72,az0+.14),'dark',[0,0,1]);
+    // 翼尖着陆灯：机翼两端下表面白色小圆片（用浅色四边形近似）
+    for(const side of [-1,1]){
+      const wl=wp(side,.94,.30,0);
+      Q(V(wl[0]-side*.06,wl[1],wl[2]),V(wl[0]+side*.06,wl[1],wl[2]),
+        V(wl[0]+side*.06,wl[1]-.04,wl[2]+.08),V(wl[0]-side*.06,wl[1]-.04,wl[2]+.08),'edge',[0,-1,0]);
     }
   }
   // ---- 起落架（支柱 + 八边形机轮）
@@ -732,42 +785,76 @@ function renderPlane3D(c,cw,ch,id,paintIdx,o){
     const cen=[0,0,0];for(const v of vv)for(let k=0;k<3;k++)cen[k]+=v[k]/vv.length;
     const Vdir=vNorm([-cen[0],-cen[1],-cen[2]]),H=vNorm(vAdd(Lv,Vdir));
     const base=COL[face.m]||COL.body,glass=face.m==='glass';
-    let navg=[0,0,0];const br=[];
+    const isMetal=face.m==='metal'||face.m==='edge'||face.m==='seam';
+    let navg=[0,0,0];const cols=[];
     for(let i=0;i<face.vn.length;i++){
       const rp=rotP(face.vn[i]),vn=vNorm([vDot(rp,rgt),vDot(rp,upv),vDot(rp,fwd)]);
       navg=vAdd(navg,vn);
+      const ndv=Math.max(0,vDot(vn,Vdir)),ndh=Math.max(0,vDot(vn,H));
       const d=Math.max(0,vDot(vn,Lv));
-      const sp=Math.pow(Math.max(0,vDot(vn,H)),28)*(glass?1.35:(face.m==='metal'?1.05:.50));
-      const amb=.22+.30*Math.max(0,vn[1]);
-      const fres=Math.pow(1-Math.max(0,vDot(vn,Vdir)),3)*.20;
-      br.push(amb+d*.98+sp+fres);
+      // 双高光：锐利清漆层 + 宽柔金属底层
+      const sp1=Math.pow(ndh,46)*(glass?1.25:(isMetal?1.05:.55));
+      const sp2=Math.pow(ndh,9)*(isMetal?.26:.14);
+      const amb=.20+.30*Math.max(0,vn[1]);
+      const diff=amb+d*.92;
+      const fres=Math.pow(1-ndv,3);
+      // 半球环境反射：法线朝上取冷蓝天光，朝下取暖绿地反光
+      const up=clamp(vn[1]*.5+.5,0,1);
+      const reflAmt=(isMetal?.22:(glass?.30:.08))*(.35+fres*.9);
+      const rr=lerp(REFL_GND[0],REFL_SKY[0],up),rg=lerp(REFL_GND[1],REFL_SKY[1],up),rb=lerp(REFL_GND[2],REFL_SKY[2],up);
+      const sp=sp1+sp2;
+      cols.push([
+        clamp(base[0]*diff+rr*reflAmt+sp*255,0,255),
+        clamp(base[1]*diff+rg*reflAmt+sp*250,0,255),
+        clamp(base[2]*diff+rb*reflAmt+sp*242,0,255)
+      ]);
     }
     navg=vNorm(navg);
     if(vDot(navg,Vdir)<-.03&&!glass)continue;
     const flat=face.sf>0;
-    if(flat)for(let i=0;i<br.length;i++)br[i]=face.sf;
+    // 平坦蒙皮统一为单一亮度，避免逐顶点差异形成假方格
+    if(flat){
+      // 统一到 base*sf 的目标亮度，但保留顶点间的冷暖反射色偏（金属漆面质感）
+      // 做法：把每个顶点亮度压平到 sf，再叠加轻微的蓝/绿环境色偏
+      const sf=face.sf;
+      const R=base[0]*sf,G=base[1]*sf,B=base[2]*sf;
+      const up=clamp(face.h[1]*.5+.5,0,1);
+      // 上表面偏冷蓝、下表面偏暖绿，用面朝向而非顶点姿态，避免随飞行跳变
+      const tint=(up-.5)*.10;
+      for(let i=0;i<cols.length;i++){
+        cols[i][0]=clamp(R+tint*22,0,255);
+        cols[i][1]=clamp(G-tint*8,0,255);
+        cols[i][2]=clamp(B-tint*26,0,255);
+      }
+    }
     const pts=vv.map(v=>[cw*.5+v[0]*F3/v[2],oy-v[1]*F3/v[2]]);
     // 顶点微量外扩，用重叠代替描边来消除抗锯齿缝隙（不产生线框感）
     let mx=0,my=0;for(const q of pts){mx+=q[0];my+=q[1];}mx/=pts.length;my/=pts.length;
     for(const q of pts){q[0]=mx+(q[0]-mx)*1.022;q[1]=my+(q[1]-my)*1.022;}
-    list.push({pts,br,base,glass,flat,z:cen[2]});
+    list.push({pts,cols,glass,flat,z:cen[2]});
   }
   list.sort((a,b)=>b.z-a.z);
-  const colAt=(b,k)=>'rgb('+Math.min(255,b[0]*k|0)+','+Math.min(255,b[1]*k|0)+','+Math.min(255,b[2]*k|0)+')';
+  const css=c=>'rgb('+(c[0]|0)+','+(c[1]|0)+','+(c[2]|0)+')';
+  const mixC=(a,b,t)=>[lerp(a[0],b[0],t),lerp(a[1],b[1],t),lerp(a[2],b[2],t)];
   for(const it of list){
     c.beginPath();c.moveTo(it.pts[0][0],it.pts[0][1]);
     for(let i=1;i<it.pts.length;i++)c.lineTo(it.pts[i][0],it.pts[i][1]);
     c.closePath();
-    let iMin=0,iMax=0;
-    for(let i=1;i<it.br.length;i++){if(it.br[i]<it.br[iMin])iMin=i;if(it.br[i]>it.br[iMax])iMax=i;}
+    // 亮度极值顶点决定渐变方向：从暗侧到亮侧，真实体现漆面明暗过渡
+    let iMin=0,iMax=0,lMin=1e9,lMax=-1;
+    for(let i=0;i<it.cols.length;i++){
+      const l=it.cols[i][0]+it.cols[i][1]+it.cols[i][2];
+      if(l<lMin){lMin=l;iMin=i;}if(l>lMax){lMax=l;iMax=i;}
+    }
     const p0=it.pts[iMin],p1=it.pts[iMax];
-    if(it.flat||it.glass){
-      c.fillStyle=colAt(it.base,(it.br[iMin]+it.br[iMax])*.5);
-    }else if(Math.hypot(p1[0]-p0[0],p1[1]-p0[1])>1.5){
+    if(it.flat||it.glass||Math.hypot(p1[0]-p0[0],p1[1]-p0[1])<=1.5){
+      const av=mixC(it.cols[0],it.cols[it.cols.length-1],.5);
+      c.fillStyle=css(it.flat?mixC(it.cols[iMin],it.cols[iMax],.5):av);
+    }else{
       const g=c.createLinearGradient(p0[0],p0[1],p1[0],p1[1]);
-      g.addColorStop(0,colAt(it.base,it.br[iMin]));g.addColorStop(1,colAt(it.base,it.br[iMax]));
+      g.addColorStop(0,css(it.cols[iMin]));g.addColorStop(1,css(it.cols[iMax]));
       c.fillStyle=g;
-    }else c.fillStyle=colAt(it.base,(it.br[iMin]+it.br[iMax])*.5);
+    }
     if(it.glass){
       c.globalAlpha=.60;c.fill();c.globalAlpha=1;
       c.strokeStyle='rgba(196,230,246,.16)';c.lineWidth=.4;c.stroke();
@@ -810,18 +897,28 @@ void main(){
   float iz=1.0/aPos.z;
   gl_Position=vec4(aPos.x*2.0*uF*iz/uCw,1.0-2.0*uOy+aPos.y*2.0*uF*iz/uCh,
                    (aPos.z-0.7)/29.3*2.0-1.0,1.0);
-  vN=aNorm;vC=aColor;vM=aMat;vV=normalize(-aPos);
+  // 半球环境反射：法线朝上取冷蓝天光、朝下取暖绿地反光，烘入顶点色
+  vec3 sky=vec3(202.,226.,248.),gnd=vec3(108.,128.,98.);
+  float up=clamp(aNorm.y*.5+.5,0.,1.);
+  vec3 refl=mix(gnd,sky,up);
+  float ra=(aMat>0.5&&aMat<1.5?0.20:(aMat>1.5?0.30:0.07));
+  vC=aColor+refl*ra;
+  vN=aNorm;vM=aMat;vV=normalize(-aPos);
 }`;
 const PLANE_FS=`precision mediump float;
 varying vec3 vN,vC,vV;varying float vM;uniform vec3 uL;
 void main(){
   vec3 N=normalize(vN),V=normalize(vV),L=normalize(uL),H=normalize(L+V);
+  float ndv=max(dot(N,V),0.0),ndh=max(dot(N,H),0.0);
   float d=max(dot(N,L),0.0);
-  float sp=pow(max(dot(N,H),0.0),28.0)*(vM>1.5?1.35:(vM>0.5?1.05:0.50));
-  float amb=.22+.30*max(N.y,0.0);
-  float fres=pow(1.0-max(dot(N,V),0.0),3.0)*.20;
-  vec3 col=clamp(vC*(amb+d*.98+sp+fres),0.0,255.0)/255.0;
-  gl_FragColor=vec4(col,vM>1.5?0.60:1.0);
+  bool metal=vM>0.5&&vM<1.5,glass=vM>1.5;
+  // 双高光：锐利清漆层 + 宽柔金属底层
+  float sp1=pow(ndh,46.0)*(glass?1.25:(metal?1.05:0.55));
+  float sp2=pow(ndh,9.0)*(metal?0.26:0.14);
+  float amb=.20+.30*max(N.y,0.0);
+  float fres=pow(1.0-ndv,3.0)*0.18;
+  vec3 col=clamp(vC*(amb+d*.92+fres)+(sp1+sp2)*vec3(255.,250.,242.),0.0,255.0)/255.0;
+  gl_FragColor=vec4(col,glass?0.60:1.0);
 }`;
 function initGLPlane(){
   if(!WANT_GL_PLANE)return false;
@@ -1831,65 +1928,174 @@ function dbSafe(i){const v=depthBuf[i];return v>0?v:ZFAR;}
 function drawHouse(c,x,y,k,o){
   const w=o.w*k,wh=o.hh*k,rh=o.rh*k;
   if(w<.65){c.fillStyle='#b9a894';c.fillRect(x-.7,y-wh,1.4,Math.max(1,wh));return;}
-  // 地面投影
-  c.fillStyle='rgba(28,38,30,.28)';
-  c.beginPath();c.ellipse(x+w*.45,y,w*1.05,Math.max(.8,w*.32),0,0,TAU);c.fill();
-  const wall=HOUSE_WALL[o.c],roof=HOUSE_ROOF[o.c];
-  // 墙体（圆角、柔和）
+  const wall=HOUSE_WALL[o.c],roof=HOUSE_ROOF[o.c],det=w>4.5;
+  // 地面接触阴影
+  c.fillStyle='rgba(28,38,30,.30)';
+  c.beginPath();c.ellipse(x+w*.42,y,w*1.08,Math.max(.8,w*.30),0,0,TAU);c.fill();
+  // 侧面（右侧受光少，形成 3/4 立体体量）
+  const side=w*.42;
+  c.fillStyle='rgba(60,52,44,.42)';
+  c.beginPath();c.moveTo(x+w*.92,y-wh);c.lineTo(x+w*.92+side,y-wh-side*.42);
+  c.lineTo(x+w*.92+side,y-side*.42);c.lineTo(x+w*.92,y);c.closePath();c.fill();
+  // 正面墙：左暗右亮的灰泥渐变
   const g=c.createLinearGradient(x-w,0,x+w,0);
-  g.addColorStop(0,'rgba(50,50,45,.35)');g.addColorStop(.3,wall);g.addColorStop(1,'#f5efe0');
+  g.addColorStop(0,'rgba(54,50,42,.30)');g.addColorStop(.32,wall);g.addColorStop(1,'#f7f1e2');
   c.fillStyle=g;
-  const r=Math.min(1.3,w*.2);
+  const r=Math.min(w*.12,1.2);
   roundRect(c,x-w,y-wh,w*2,wh,r);c.fill();
-  // 坡屋顶（两个斜面，避免盒子感）
+  // 砖缝 / 灰泥纹理线
+  if(det){
+    c.strokeStyle='rgba(90,74,58,.16)';c.lineWidth=Math.max(.35,w*.012);
+    const rows=4;
+    for(let i=1;i<rows;i++){
+      const yy=y-wh+wh*i/rows;
+      c.beginPath();c.moveTo(x-w*.92,yy);c.lineTo(x+w*.92,yy);c.stroke();
+      for(let j=0;j<3;j++){
+        const xx=x-w*.92+w*1.84*(j+(i%2?.5:0))/3;
+        c.beginPath();c.moveTo(xx,yy);c.lineTo(xx,yy+wh/rows);c.stroke();
+      }
+    }
+  }
+  // 坡屋顶（两个斜面 + 屋脊 + 瓦楞）
   const roofY=y-wh-rh;
   c.fillStyle=roof;
-  c.beginPath();c.moveTo(x-w*1.16,y-wh+1);c.lineTo(x+w*.06,roofY);
-  c.lineTo(x+w*1.16,y-wh+1);c.quadraticCurveTo(x,y-wh-rh*.16,x-w*1.16,y-wh+1);c.closePath();c.fill();
-  c.fillStyle='rgba(255,235,205,.32)';
-  c.beginPath();c.moveTo(x-w*1.16,y-wh+1);c.lineTo(x+w*.06,roofY);
+  c.beginPath();c.moveTo(x-w*1.18,y-wh+1);c.lineTo(x+w*.06,roofY);
+  c.lineTo(x+w*1.18,y-wh+1);c.quadraticCurveTo(x,y-wh-rh*.16,x-w*1.18,y-wh+1);c.closePath();c.fill();
+  // 亮坡 / 暗坡
+  c.fillStyle='rgba(255,238,208,.30)';
+  c.beginPath();c.moveTo(x-w*1.18,y-wh+1);c.lineTo(x+w*.06,roofY);
   c.lineTo(x-.06,roofY+rh*.16);c.closePath();c.fill();
-  c.fillStyle='rgba(0,0,0,.20)';
-  c.beginPath();c.moveTo(x+w*.06,roofY);c.lineTo(x+w*1.16,y-wh+1);
+  c.fillStyle='rgba(0,0,0,.24)';
+  c.beginPath();c.moveTo(x+w*.06,roofY);c.lineTo(x+w*1.18,y-wh+1);
   c.lineTo(x+.06,y-wh+rh*.05);c.closePath();c.fill();
-  if(w>3){
-    c.fillStyle='rgba(48,62,72,.72)';
-    c.fillRect(x-w*.62,y-wh*.68,w*.42,wh*.34);
-    c.fillRect(x+w*.2,y-wh*.68,w*.42,wh*.34);
+  // 屋脊 + 檐口
+  if(det){
+    c.strokeStyle='rgba(255,246,226,.34)';c.lineWidth=Math.max(.5,w*.02);
+    c.beginPath();c.moveTo(x-w*1.16,y-wh+2);c.lineTo(x+w*.06,roofY);c.stroke();
+    c.strokeStyle='rgba(40,26,22,.28)';c.lineWidth=Math.max(.5,w*.014);
+    for(let i=1;i<4;i++){
+      const t=i/4,ly=y-wh-rh*(1-t);
+      c.beginPath();c.moveTo(x-w*1.16+ (x+w*.06-(x-w*1.16))*t,ly);
+      c.lineTo(x+w*.06+(x+w*1.18-(x+w*.06))*t,ly);c.stroke();
+    }
+    // 烟囱（带顶面）
+    const chx=x+w*.52,chw=w*.24,chh=rh*.92;
+    c.fillStyle=roof;c.fillRect(chx-chw/2,roofY+rh*.06-chh,chw,chh);
+    c.fillStyle='rgba(70,58,50,.45)';c.fillRect(chx-chw/2,roofY+rh*.06-chh,chw,Math.max(.6,chw*.20));
+  }
+  // 窗户：窗框 + 玻璃 + 窗台 + 十字窗棂
+  if(w>2.8){
+    const ww=w*.40,whh=wh*.36;
+    for(const wx of [x-w*.60,x+w*.16]){
+      const wy=y-wh*.70;
+      c.fillStyle='rgba(246,240,224,.92)';c.fillRect(wx,wy,ww,whh);
+      c.fillStyle='rgba(46,66,80,.84)';c.fillRect(wx+ww*.10,wy+whh*.10,ww*.80,whh*.80);
+      if(det){
+        c.fillStyle='rgba(188,224,242,.40)';
+        c.beginPath();c.moveTo(wx+ww*.12,wy+whh*.78);c.lineTo(wx+ww*.62,wy+whh*.12);
+        c.lineTo(wx+ww*.82,wy+whh*.12);c.lineTo(wx+ww*.32,wy+whh*.78);c.closePath();c.fill();
+        c.strokeStyle='rgba(238,232,218,.80)';c.lineWidth=Math.max(.3,w*.012);
+        c.beginPath();c.moveTo(wx+ww*.5,wy+whh*.10);c.lineTo(wx+ww*.5,wy+whh*.90);
+        c.moveTo(wx+ww*.10,wy+whh*.5);c.lineTo(wx+ww*.90,wy+whh*.5);c.stroke();
+        c.fillStyle='rgba(214,204,186,.92)';c.fillRect(wx-ww*.08,wy+whh*.92,ww*1.16,Math.max(.5,whh*.08));
+      }
+    }
+    // 门
+    c.fillStyle='rgba(78,58,46,.88)';c.fillRect(x-w*.10,y-wh*.30,w*.20,wh*.30);
+    if(det){c.fillStyle='rgba(230,204,158,.9)';c.fillRect(x+w*.04,y-wh*.16,Math.max(.4,w*.028),Math.max(.4,w*.028));}
   }
 }
 function drawChurch(c,x,y,k,o){
-  const w=o.w*k,hh=o.hh*k,sp=o.rh*k;
+  const w=o.w*k,hh=o.hh*k,sp=o.rh*k,det=w>4.5;
   if(w<.8){c.fillStyle='#c9b79a';c.fillRect(x-.8,y-hh,1.6,Math.max(1,hh));return;}
   c.fillStyle='rgba(28,38,30,.26)';
   c.beginPath();c.ellipse(x+w*.4,y,w*1.1,Math.max(.8,w*.3),0,0,TAU);c.fill();
+  // 侧面阴影（立体体量）
+  c.fillStyle='rgba(70,62,50,.38)';
+  c.beginPath();c.moveTo(x+w*.62,y-hh);c.lineTo(x+w*.62+w*.30,y-hh-w*.13);
+  c.lineTo(x+w*.62+w*.30,y-w*.13);c.lineTo(x+w*.62,y);c.closePath();c.fill();
+  // 石砌塔身
   const g=c.createLinearGradient(x-w,0,x+w,0);
-  g.addColorStop(0,'#9c8d78');g.addColorStop(.45,'#e8dcc4');g.addColorStop(1,'#f6efe0');
+  g.addColorStop(0,'#9c8d78');g.addColorStop(.45,'#e8dcc4');g.addColorStop(1,'#f8f1e2');
   c.fillStyle=g;roundRect(c,x-w*.62,y-hh,w*1.24,hh,Math.min(1.2,w*.15));c.fill();
+  if(det){
+    c.strokeStyle='rgba(96,82,64,.18)';c.lineWidth=Math.max(.35,w*.012);
+    for(let i=1;i<5;i++){const yy=y-hh+hh*i/5;c.beginPath();c.moveTo(x-w*.58,yy);c.lineTo(x+w*.58,yy);c.stroke();}
+  }
+  // 尖顶：主面 + 受光面 + 瓦线
   c.fillStyle='#5d5f63';
   c.beginPath();c.moveTo(x-w*.78,y-hh+1);c.lineTo(x,y-hh-sp);c.lineTo(x+w*.78,y-hh+1);c.closePath();c.fill();
-  c.fillStyle='rgba(255,240,215,.30)';
+  c.fillStyle='rgba(255,240,215,.28)';
   c.beginPath();c.moveTo(x-w*.78,y-hh+1);c.lineTo(x,y-hh-sp);c.lineTo(x,y-hh+1);c.closePath();c.fill();
+  if(det){
+    c.strokeStyle='rgba(20,24,28,.30)';c.lineWidth=Math.max(.3,w*.010);
+    for(let i=1;i<5;i++){
+      const t=i/5,yy=y-hh-sp*(1-t),hw=w*.78*(1-t);
+      c.beginPath();c.moveTo(x-hw,yy);c.lineTo(x+hw,yy);c.stroke();
+    }
+  }
+  // 十字架
+  if(det){
+    c.strokeStyle='rgba(232,222,200,.9)';c.lineWidth=Math.max(.5,w*.035);
+    c.beginPath();c.moveTo(x,y-hh-sp);c.lineTo(x,y-hh-sp-w*.22);
+    c.moveTo(x-w*.11,y-hh-sp-w*.15);c.lineTo(x+w*.11,y-hh-sp-w*.15);c.stroke();
+  }
+  // 钟楼拱窗（圆窗 + 窗洞）
   c.fillStyle='rgba(42,58,68,.82)';
-  c.beginPath();c.arc(x,y-hh*.80,Math.max(.8,w*.22),0,TAU);c.fill();
-  c.fillRect(x-w*.11,y-hh*.55,Math.max(.8,w*.22),hh*.20);
+  c.beginPath();c.arc(x,y-hh*.78,Math.max(.8,w*.22),0,TAU);c.fill();
+  if(det){
+    c.strokeStyle='rgba(240,232,216,.78)';c.lineWidth=Math.max(.3,w*.016);
+    c.beginPath();c.arc(x,y-hh*.78,w*.22,0,TAU);c.stroke();
+    c.beginPath();c.moveTo(x,y-hh*.78-w*.22);c.lineTo(x,y-hh*.78+w*.22);
+    c.moveTo(x-w*.22,y-hh*.78);c.lineTo(x+w*.22,y-hh*.78);c.stroke();
+  }
+  c.fillStyle='rgba(42,58,68,.82)';
+  c.beginPath();c.moveTo(x-w*.12,y-hh*.52);c.lineTo(x+w*.12,y-hh*.52);
+  c.lineTo(x+w*.12,y-hh*.30);c.lineTo(x-w*.12,y-hh*.30);c.closePath();c.fill();
 }
 function drawTree(c,x,y,k,o){
-  const w=o.w*k,hh=o.hh*k;
+  const w=o.w*k,hh=o.hh*k,det=w>4;
   if(w<.7){c.fillStyle='#3d6a42';c.fillRect(x-.7,y-hh,1.4,Math.max(1,hh));return;}
+  //  contact shadow
   c.fillStyle='rgba(24,42,28,.22)';
-  c.beginPath();c.ellipse(x+w*.35,y,w*.9,Math.max(.7,w*.25),0,0,TAU);c.fill();
-  c.fillStyle='#5b4a34';c.fillRect(x-w*.09,y-hh*.55,Math.max(.8,w*.18),hh*.55);
+  c.beginPath();c.ellipse(x+w*.35,y,w*.95,Math.max(.7,w*.25),0,0,TAU);c.fill();
+  // 树干 + 分枝
+  c.fillStyle='#5b4a34';c.fillRect(x-w*.085,y-hh*.52,Math.max(.8,w*.17),hh*.52);
+  if(det){
+    c.strokeStyle='#5b4a34';c.lineWidth=Math.max(.5,w*.055);
+    c.beginPath();c.moveTo(x,y-hh*.50);c.lineTo(x-w*.42,y-hh*.80);
+    c.moveTo(x,y-hh*.55);c.lineTo(x+w*.38,y-hh*.86);c.stroke();
+  }
   const col=TREE_COL[o.c];
-  const g=c.createRadialGradient(x-w*.3,y-hh-w*.3,w*.1,x,y-hh,w*1.5);
-  g.addColorStop(0,'#6d9c58');g.addColorStop(.45,col);g.addColorStop(1,'#1b3823');
-  c.fillStyle=g;
-  c.beginPath();
-  c.arc(x,y-hh*.92,w*.85,0,TAU);
-  c.arc(x-w*.55,y-hh*.62,w*.62,0,TAU);
-  c.arc(x+w*.55,y-hh*.62,w*.62,0,TAU);
-  c.arc(x,y-hh*.48,w*.72,0,TAU);
-  c.fill();
+  // 多瓣不规则树冠：主冠 + 侧冠，各自带明暗，破除圆球感
+  const lobes=det?[
+    [x-w*.46,y-hh*.66,w*.60,-.10],
+    [x+w*.50,y-hh*.62,w*.58, .10],
+    [x-w*.18,y-hh*1.02,w*.66, .06],
+    [x+w*.22,y-hh*1.00,w*.62,-.08],
+    [x,y-hh*.72,w*.80, 0]
+  ]:[[x,y-hh*.86,w*.9,0],[x-w*.5,y-hh*.55,w*.6,0],[x+w*.5,y-hh*.55,w*.6,0]];
+  for(const [lx,ly,lr] of lobes){
+    const g=c.createRadialGradient(lx-lr*.32,ly-lr*.36,lr*.08,lx,ly,lr*1.15);
+    g.addColorStop(0,'#8fc070');g.addColorStop(.34,col);g.addColorStop(1,'#173522');
+    c.fillStyle=g;
+    // 不规则叶簇轮廓：以固定种子扰动半径，破除纯圆/气球感
+    const N=det?13:9;
+    c.beginPath();
+    for(let i=0;i<=N;i++){
+      const a=i/N*TAU;
+      const wob=det?(1+.10*Math.sin(a*3+lx*.37)+.07*Math.cos(a*5-ly*.29)):1;
+      const px=lx+Math.cos(a)*lr*wob,py=ly+Math.sin(a)*lr*.90*wob;
+      if(i===0)c.moveTo(px,py);else c.lineTo(px,py);
+    }
+    c.closePath();c.fill();
+  }
+  // 向阳侧叶簇高光
+  if(det){
+    c.fillStyle='rgba(196,224,150,.30)';
+    c.beginPath();c.ellipse(x-w*.42,y-hh*.98,w*.34,w*.22,-.3,0,TAU);
+    c.ellipse(x+w*.30,y-hh*1.10,w*.26,w*.18,.2,0,TAU);c.fill();
+  }
 }
 function roundRect(c,x,y,w,h,r){
   r=Math.min(r,w/2,h/2);

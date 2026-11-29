@@ -67,8 +67,12 @@ html,body{width:100%;height:100%;overflow:hidden;background:#08121d;font-family:
 #thr .fill{position:absolute;left:0;right:0;bottom:0;height:55%;background:linear-gradient(0deg,rgba(90,220,180,.5),rgba(150,235,210,.18))}
 #thr .lab{position:absolute;top:8px;left:0;right:0;text-align:center;font-size:9px;letter-spacing:.1em;color:#9fd8cc}
 #thr .val{position:absolute;bottom:8px;left:0;right:0;text-align:center;font-size:10px;color:#d5fff2;font-family:monospace}
+#rud{position:absolute;right:max(24px,5vw);bottom:calc(max(28px,7vh) + 158px);width:120px;height:28px;border-radius:14px;border:1px solid rgba(160,225,220,.28);background:rgba(10,30,45,.34);pointer-events:auto;touch-action:none}
+#rud .ctr{position:absolute;left:50%;top:3px;bottom:3px;width:1px;background:rgba(160,225,220,.20)}
+#rud .knob{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;background:radial-gradient(circle at 35% 30%,rgba(150,240,220,.6),rgba(40,110,120,.5));border:1px solid rgba(180,255,235,.5)}
+#rud .lab{position:absolute;left:-34px;top:6px;font-size:10px;letter-spacing:.1em;color:#9fd8cc}
 .tbtns{position:absolute;right:max(24px,5vw);top:max(20px,3vh);display:flex;gap:8px;pointer-events:auto}
-.tbtn{width:42px;height:42px;border-radius:50%;border:1px solid rgba(160,225,220,.3);background:rgba(8,28,42,.5);color:#b9e9e0;font-size:11px;display:flex;align-items:center;justify-content:center;letter-spacing:.05em}
+.tbtn{width:48px;height:48px;border-radius:50%;border:1px solid rgba(160,225,220,.3);background:rgba(8,28,42,.5);color:#b9e9e0;font-size:11px;display:flex;align-items:center;justify-content:center;letter-spacing:.05em}
 
 /* ---------- 暂停 / 提示 ---------- */
 #pause{background:rgba(4,12,20,.72);backdrop-filter:blur(9px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;z-index:20}
@@ -137,6 +141,7 @@ html,body{width:100%;height:100%;overflow:hidden;background:#08121d;font-family:
 <div id="touch" class="layer hide">
   <div id="stick"><div class="cross"></div><div class="knob"></div></div>
   <div id="thr"><div class="lab">油门</div><div class="fill"></div><div class="val">55%</div></div>
+  <div id="rud"><div class="ctr"></div><div class="knob"></div><div class="lab">方向舵</div></div>
   <div class="tbtns">
     <div class="tbtn" data-act="view">视角</div>
     <div class="tbtn" data-act="flap">襟翼</div>
@@ -178,7 +183,7 @@ const smoothstep=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t)};
 const TAU=Math.PI*2;
 
 const canvas=$('#game'), ctx=canvas.getContext('2d',{alpha:false});
-let W=0,H=0,DPR=1,S=1;
+let W=0,H=0,DPR=1,S=1,HU=1;
 
 /* ---------------- 周期噪声（可无限平铺） ---------------- */
 const GRID=1024, CELL=7, WORLD=GRID*CELL;
@@ -1028,6 +1033,21 @@ function setThr(e){
 }
 thrEl.addEventListener('pointerdown',e=>{if(thrEl.setPointerCapture)try{thrEl.setPointerCapture(e.pointerId);}catch(_){}setThr(e);});
 thrEl.addEventListener('pointermove',e=>{if(!thrEl.hasPointerCapture||thrEl.hasPointerCapture(e.pointerId))setThr(e);});
+
+// 方向舵横向小滑条：左打 / 右打，映射 Q/E
+let rudId=null,rudVal=0;
+const rudEl=$('#rud'),rudKnob=$('#rud .knob');
+function setRud(e){
+  const r=rudEl.getBoundingClientRect(),mid=r.left+r.width/2,lim=r.width*.42;
+  const x=clamp(e.clientX-mid,-lim,lim);
+  rudKnob.style.transform=`translate(${x}px,0)`;
+  rudVal=clamp(x/lim,-1,1);
+}
+function endRud(e){if(e.pointerId!==undefined&&e.pointerId!==rudId)return;rudId=null;rudVal=0;rudKnob.style.transform='translate(0,0)';}
+rudEl.addEventListener('pointerdown',e=>{rudId=e.pointerId;if(rudEl.setPointerCapture)try{rudEl.setPointerCapture(e.pointerId);}catch(_){}setRud(e);});
+rudEl.addEventListener('pointermove',e=>{if(e.pointerId===rudId)setRud(e);});
+rudEl.addEventListener('pointerup',endRud);rudEl.addEventListener('pointercancel',endRud);
+
 $('#touch').addEventListener('click',e=>{
   const a=e.target.dataset.act;
   if(a==='view')toggleView();
@@ -1062,6 +1082,11 @@ if(!CAP.pe){
   const thrTouch=e=>{const t=tp(e);if(t)setThr(t);e.preventDefault();};
   thrEl.addEventListener('touchstart',thrTouch,{passive:false});
   thrEl.addEventListener('touchmove',thrTouch,{passive:false});
+  const rudTouch=e=>{const t=tp(e);if(!t)return;rudId=1;setRud(t);e.preventDefault();};
+  rudEl.addEventListener('touchstart',rudTouch,{passive:false});
+  rudEl.addEventListener('touchmove',e=>{const t=tp(e);if(rudId!==null&&t){setRud(t);e.preventDefault();}},{passive:false});
+  const endRudT=()=>{rudId=null;rudVal=0;rudKnob.style.transform='translate(0,0)';};
+  rudEl.addEventListener('touchend',endRudT);rudEl.addEventListener('touchcancel',endRudT);
 }
 
 function readInput(){
@@ -1074,6 +1099,7 @@ function readInput(){
   if(keys.has('shift'))thr+=1;if(keys.has('control'))thr-=1;
   if(mouseDown){pit+=mPitch;rol+=mRoll;}
   if(stickId!==null){pit+=stickVal.y;rol+=stickVal.x;}
+  if(rudId!==null)rud+=rudVal;
   input.pitch=clamp(pit,-1,1);input.roll=clamp(rol,-1,1);input.rudder=rud;input.thrDelta=thr;
 }
 
@@ -1343,6 +1369,8 @@ function resize(){
   W=Math.round(innerWidth*DPR);H=Math.round(innerHeight*DPR);
   canvas.width=W;canvas.height=H;canvas.style.width=innerWidth+'px';canvas.style.height=innerHeight+'px';
   S=Math.min(W/1280,H/720);
+  // HUD 单独限幅：竖屏平板上 S 可能只有 0.6，仪表文字会小到读不清
+  HU=clamp(S,.72,1.2);
   focalMain=(W*.5)/Math.tan(FOV*.5);
   RW=clamp(Math.round(W*(LITE?.50:.60)*state.quality),LITE?260:380,LITE?620:940);
   RH=Math.round(RW*1.56);
@@ -1615,7 +1643,7 @@ function drawSky(c){
 /* ---------------- HUD ---------------- */
 let minimap=null,mmCtx=null,mmT=0;
 function drawHUD(c,dt){
-  const p=PLANES[state.plane],u=S;
+  const p=PLANES[state.plane],u=HU;
   c.save();
   // 镜头暗角：亮天空下让仪表保持可读，同时增加真实镜头感
   const vg=c.createRadialGradient(W/2,H/2,Math.min(W,H)*.34,W/2,H/2,Math.max(W,H)*.76);
@@ -1730,7 +1758,7 @@ function drawHUD(c,dt){
   c.restore();
 }
 function drawTape(c,x,y,label,val,max,side,col){
-  const u=S,h=140*u;
+  const u=HU,h=140*u;
   c.save();
   const tg=c.createLinearGradient(0,y,0,y+h);
   tg.addColorStop(0,'rgba(4,20,28,0)');tg.addColorStop(.5,'rgba(4,20,28,.34)');tg.addColorStop(1,'rgba(4,20,28,0)');
@@ -1758,7 +1786,11 @@ function drawTape(c,x,y,label,val,max,side,col){
   c.restore();
 }
 function drawMiniMap(c,dt){
-  const u=S,R=52*u,mx=W-R-22*u,my=H-R-22*u;
+  const u=HU,R=52*u;
+  // 触摸布局下右侧被油门/方向舵占用，雷达向左上错开，避免遮挡
+  const touchLayout=!$('#touch').classList.contains('hide');
+  const mx=W-R-22*u-(touchLayout?158*DPR:0);
+  const my=H-R-22*u-(touchLayout?10*DPR:0);
   if(!minimap){minimap=document.createElement('canvas');minimap.width=128;minimap.height=128;mmCtx=minimap.getContext('2d');mmT=0;}
   mmT-=dt;
   if(mmT<=0){

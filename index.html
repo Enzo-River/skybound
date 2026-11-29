@@ -99,6 +99,22 @@ html,body{width:100%;height:100%;overflow:hidden;background:#08121d;font-family:
 .devcard .note{margin:14px 0 0;font-size:11px;line-height:1.85;color:#9db6c7}
 .devcard .pbtn{display:block;margin:18px auto 0}
 @media(max-width:760px){.planes{grid-template-columns:1fr;gap:9px}.card{display:grid;grid-template-columns:112px 1fr;gap:4px 12px;padding:10px}.card canvas{grid-row:span 4;height:92px}.card h3{margin:0}.card .en2{margin:2px 0}.card p{min-height:0;font-size:10px}.stats{margin-top:4px}.footer{justify-content:center}#startBtn{width:100%}.keys{font-size:10px}}
+
+/* ---------- 平板触摸 UI：由 JS 的 body.touchui 驱动，不依赖 pointer:coarse 媒体查询 ---------- */
+body.touchui #stick{left:calc(max(24px,4vw) + env(safe-area-inset-left,0px));bottom:calc(max(24px,5vh) + env(safe-area-inset-bottom,0px));width:clamp(132px,15vh,160px);height:clamp(132px,15vh,160px)}
+body.touchui #stick .knob{width:58px;height:58px;margin:-29px 0 0 -29px}
+body.touchui #thr{right:calc(max(24px,4vw) + env(safe-area-inset-right,0px));bottom:calc(max(24px,5vh) + env(safe-area-inset-bottom,0px));width:52px;height:clamp(150px,20vh,190px)}
+body.touchui #rud{right:calc(max(24px,4vw) + env(safe-area-inset-right,0px));bottom:calc(max(24px,5vh) + env(safe-area-inset-bottom,0px) + clamp(150px,20vh,190px) + 14px);width:140px;height:32px}
+body.touchui #rud .knob{width:30px;height:30px;margin:-15px 0 0 -15px}
+body.touchui .tbtns{right:calc(max(24px,4vw) + env(safe-area-inset-right,0px));top:calc(max(20px,3vh) + env(safe-area-inset-top,0px))}
+body.touchui .tbtn{width:56px;height:56px;font-size:12px;touch-action:manipulation}
+body.touchui #toast{top:calc(16% + env(safe-area-inset-top,0px))}
+body.touchui #menu .keys{display:none}
+@media(min-width:761px){body.touchui #menu .mwrap{width:min(920px,92vw)}body.touchui .planes{grid-template-columns:repeat(3,1fr)}}
+/* 竖屏轻提示：不锁定，仅提示横持体验更佳 */
+#rotateTip{display:none;position:fixed;z-index:31;left:50%;bottom:calc(14px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);font-size:11px;letter-spacing:.12em;color:#bfe8dd;background:rgba(6,26,34,.66);border:1px solid rgba(110,225,200,.28);padding:6px 14px;border-radius:18px;pointer-events:none;white-space:nowrap}
+body.touchui #rotateTip{display:block}
+@media(orientation:landscape){body.touchui #rotateTip{display:none}}
 </style>
 </head>
 <body>
@@ -154,6 +170,7 @@ html,body{width:100%;height:100%;overflow:hidden;background:#08121d;font-family:
     <div class="tbtn" data-act="pause">暂停</div>
   </div>
 </div>
+<div id="rotateTip">建议横持设备 · 获得更宽的飞行视野</div>
 
 <div id="pause" class="layer hide">
   <h2>已 暂 停</h2>
@@ -429,7 +446,7 @@ function pickStart(villages){
 }
 
 /* ---------------- 云纹理 ---------------- */
-let cloudTex=null;
+let cloudTex=null,cloudWarm=null;
 function cloudFbm(x,y){
   let s=0,amp=.5,n=0,f=256;
   for(let k=0;k<5;k++){s+=amp*pnoise(x/f,y/f*1.35,1024/f,1900+k*53);n+=amp;amp*=.5;f*=.5;}
@@ -446,6 +463,16 @@ function buildClouds(){
     buf[y*cw+x]=(((a*238)|0)<<24&0xff000000)|(b<<16)|(g<<8)|r;
   }
   cc.putImageData(id,0,0);cloudTex=c;
+  // 暖色侧光版：太阳进入视野时叠加，让云有受光面而非一张灰白贴片
+  const w=document.createElement('canvas');w.width=cw;w.height=ch;
+  const wc=w.getContext('2d');wc.drawImage(c,0,0);
+  wc.globalCompositeOperation='source-in';
+  const wg=wc.createLinearGradient(0,0,cw,ch*.7);
+  wg.addColorStop(0,'rgba(255,246,226,1)');
+  wg.addColorStop(.55,'rgba(255,218,178,1)');
+  wg.addColorStop(1,'rgba(255,232,202,1)');
+  wc.fillStyle=wg;wc.fillRect(0,0,cw,ch);
+  cloudWarm=w;
 }
 
 /* ---------------- 机型 / 时段 / 涂装 ---------------- */
@@ -511,6 +538,8 @@ const CAP=(()=>{
   }
   return r;
 })();
+// 菜单阶段就要按触摸设备排版，不能等到点击“开始飞行”才识别平板
+if(((CAP.touch||navigator.maxTouchPoints>0)||QS.has('touch'))&&!QS.has('notouch'))document.body.classList.add('touchui');
 const GLMODE=QS.has('gl')?QS.get('gl'):'auto';      // 1=强制启用 0=强制关闭 auto=按能力
 const LITE=QS.has('lite')||
   (CAP.touch&&(CAP.cores<=4||(CAP.mem>0&&CAP.mem<=2)));
@@ -1408,28 +1437,44 @@ void main(){
   float sp=pow(sunFacing,9.0)*78.0*(1.0-ff)*waterAt(hitW);
   col+=vec3(sp,sp*0.94,sp*0.78);
   col=mix(col,fog,ff);
+  // 近距世界坐标微纹理：草簇与土壤颗粒，远距离淡出避免噪声闪烁
+  float nf=1.0-smoothstep(70.0,420.0,hitZ);
+  if(nf>0.001){
+    vec2 w=hitW;
+    float g1=sin(w.x*1.83+w.y*0.41)*sin(w.y*1.61-w.x*0.37);
+    float g2=fract(sin(dot(floor(w*1.7),vec2(12.9898,78.233)))*43758.5453);
+    col+=(g1*5.0+(g2-0.5)*6.0)*nf*(1.0-ff);
+  }
   float dh=fract(sin(dot(vec2(sx,py),vec2(12.9898,78.233)))*43758.5453);
   col=clamp(col+(dh-0.5)*1.1,0.0,255.0)/255.0;
   fragColor=vec4(col,1.0);
   gl_FragDepth=clamp(hitZ/uZFar,0.0,1.0);
 }`;
 const SC_SPR_VS=`#version 300 es
-in vec2 aPos;in vec2 aUV;in float aZ;in float aAlpha;
+in vec2 aPos;in vec2 aUV;in float aZ;in float aAlpha;in float aSunF;
 uniform vec2 uRes;uniform float uZFar;
-out vec2 vUV;out float vAlpha;out float vZ;
+out vec2 vUV;out float vAlpha;out float vZ;out float vSunF;
 void main(){
-  vUV=aUV;vAlpha=aAlpha;vZ=aZ;
+  vUV=aUV;vAlpha=aAlpha;vZ=aZ;vSunF=aSunF;
   gl_Position=vec4(aPos.x/uRes.x*2.0-1.0,1.0-aPos.y/uRes.y*2.0,
                    clamp(aZ/uZFar,0.0,1.0)*2.0-1.0,1.0);
 }`;
 const SC_SPR_FS=`#version 300 es
 precision highp float;
-in vec2 vUV;in float vAlpha;in float vZ;out vec4 fragColor;
+in vec2 vUV;in float vAlpha;in float vZ;in float vSunF;out vec4 fragColor;
 uniform sampler2D uAtlas;uniform float uZFar;
+uniform vec3 uFog,uSun,uTint;
 void main(){
   vec4 t=texture(uAtlas,vUV);
-  if(t.a*vAlpha<0.02)discard;
-  fragColor=vec4(t.rgb,t.a*vAlpha);
+  float f=clamp(vZ/2050.0,0.0,1.0);
+  float ff=f*f*(3.0-2.0*f)*0.82;
+  float a=t.a*vAlpha*(1.0-ff*0.55);
+  if(a<0.02)discard;
+  // 与地形用同一套雾色与太阳前向散射，避免远处房屋像半透明贴纸浮在山坡上
+  vec3 fog=mix(uFog,uSun,pow(vSunF,3.0)*0.40);
+  vec3 col=mix(t.rgb*255.0*uTint,fog,ff)/255.0;
+  col*=mix(0.76,1.07,vSunF);
+  fragColor=vec4(col,a);
   gl_FragDepth=clamp(vZ/uZFar,0.0,1.0);
 }`;
 let scGL=null,scTerrProg=null,scSprProg=null,scFBO=null,scQuad=null,scSprBuf=null;
@@ -1624,6 +1669,9 @@ function initSceneGL(){
     scSU.uRes=g.getUniformLocation(scSprProg,'uRes');
     scSU.uZFar=g.getUniformLocation(scSprProg,'uZFar');
     scSU.uAtlas=g.getUniformLocation(scSprProg,'uAtlas');
+    scSU.uFog=g.getUniformLocation(scSprProg,'uFog');
+    scSU.uSun=g.getUniformLocation(scSprProg,'uSun');
+    scSU.uTint=g.getUniformLocation(scSprProg,'uTint');
     g.useProgram(scSprProg);g.uniform1f(scSU.uZFar,ZFAR);
     scQuad=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,scQuad);
     g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),g.STATIC_DRAW);
@@ -1688,15 +1736,21 @@ function renderSceneGL(){
     if(n){
       g.useProgram(scSprProg);
       g.bindBuffer(g.ARRAY_BUFFER,scSprBuf);
-      g.bufferData(g.ARRAY_BUFFER,scArr.subarray(0,n*24),g.DYNAMIC_DRAW);
-      const stride=6*4;
+      // 每 sprite 6 顶点 × 7 float（x,y,u,v,z,alpha,sunF），上传长度必须与 drawArrays 一致
+      g.bufferData(g.ARRAY_BUFFER,scArr.subarray(0,n*42),g.DYNAMIC_DRAW);
+      const stride=7*4;
       const sa=g.getAttribLocation(scSprProg,'aPos'),su=g.getAttribLocation(scSprProg,'aUV'),
-            sz=g.getAttribLocation(scSprProg,'aZ'),sf=g.getAttribLocation(scSprProg,'aAlpha');
+            sz=g.getAttribLocation(scSprProg,'aZ'),sf=g.getAttribLocation(scSprProg,'aAlpha'),
+            ss=g.getAttribLocation(scSprProg,'aSunF');
       g.enableVertexAttribArray(sa);g.vertexAttribPointer(sa,2,g.FLOAT,false,stride,0);
       g.enableVertexAttribArray(su);g.vertexAttribPointer(su,2,g.FLOAT,false,stride,8);
       g.enableVertexAttribArray(sz);g.vertexAttribPointer(sz,1,g.FLOAT,false,stride,16);
       g.enableVertexAttribArray(sf);g.vertexAttribPointer(sf,1,g.FLOAT,false,stride,20);
+      g.enableVertexAttribArray(ss);g.vertexAttribPointer(ss,1,g.FLOAT,false,stride,24);
       g.uniform2f(scSU.uRes,RW,RH);g.uniform1f(scSU.uZFar,ZFAR);
+      g.uniform3f(scSU.uFog,SK.fog[0],SK.fog[1],SK.fog[2]);
+      g.uniform3f(scSU.uSun,SK.sun[0],SK.sun[1],SK.sun[2]);
+      g.uniform3f(scSU.uTint,SK.tint[0],SK.tint[1],SK.tint[2]);
       g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,scAtlas);g.uniform1i(scSU.uAtlas,0);
       g.enable(g.BLEND);g.blendFunc(g.SRC_ALPHA,g.ONE_MINUS_SRC_ALPHA);g.depthMask(false);
       g.drawArrays(g.TRIANGLES,0,n*6);
@@ -1726,14 +1780,14 @@ function buildSceneSprites(horizon,F,cy,sy,cyw){
       const o=bucket[k],ox=wrapDelta(o.x-cx),oz=wrapDelta(o.z-cz);
       const zc=ox*fwdX+oz*fwdZ;if(zc<3||zc>reach)continue;
       const xc=ox*cyw-oz*sy;if(Math.abs(xc)>zc*1.25+40)continue;
-      (o.t===1?trees:buildings).push({o,zc,xc});
+      (o.t===1?trees:buildings).push({o,zc,xc,ox,oz});
     }
   }
   trees.sort((a,b)=>a.zc-b.zc);
   const maxTrees=LITE?400:760;if(trees.length>maxTrees)trees.length=maxTrees;
   const list=buildings.concat(trees);list.sort((a,b)=>b.zc-a.zc);
   scStat.h=0;scStat.c=0;scStat.t=0;scStat.skip=0;scStat.spr=0;
-  if(!scArr||scCap<list.length*24){scCap=Math.max(list.length*24,8192);scArr=new Float32Array(scCap);}
+  if(!scArr||scCap<list.length*42){scCap=Math.max(list.length*42,8192);scArr=new Float32Array(scCap);}
   let p=0;
   for(let n=0;n<list.length;n++){
     const it=list[n],o=it.o,zc=it.zc;
@@ -1742,7 +1796,10 @@ function buildSceneSprites(horizon,F,cy,sy,cyw){
     const baseY=horizon+(cy-o.y)*F/zc;
     if(baseY<-40||baseY>RH+40)continue;
     const k=F/zc;
-    const alpha=clamp(1-Math.pow(zc/1500,1.5)*.92,.06,1);
+    // 距离衰减改由 shader 与地形共用同一雾公式，这里保持不透明，避免半透明贴片感
+    const alpha=1;
+    const dl=Math.hypot(it.ox,it.oz)||1;
+    const sunF=clamp((it.ox*0.68+it.oz*0.73)/dl,0,1);
     // 教堂 sprite 在 GL 图集路径下存在尖顶拉伸伪影，改由 2D 回退路径呈现；GL 路径保留房屋与树木。
     if(o.t===2){scStat.skip++;continue;}
     const spr=scAtlasMap[o.t+'_'+o.c];if(!spr)continue;
@@ -1763,7 +1820,7 @@ function buildSceneSprites(horizon,F,cy,sy,cyw){
              x0,y0,u0,v0, x1,y1,u1,v1, x1,y0,u1,v0];
     for(let i=0;i<q.length;i+=4){
       scArr[p++]=q[i];scArr[p++]=q[i+1];scArr[p++]=q[i+2];scArr[p++]=q[i+3];
-      scArr[p++]=zc;scArr[p++]=alpha;
+      scArr[p++]=zc;scArr[p++]=alpha;scArr[p++]=sunF;
     }
     if(o.t===0)scStat.h++;else if(o.t===2)scStat.c++;else scStat.t++;
     scStat.spr++;
@@ -1777,13 +1834,14 @@ let RW=0,RH=0,focalOff=0,focalMain=0,skyHorizon=0,drawH=0;
 const FOV=78*Math.PI/180, ZFAR=2300;
 
 function resize(){
-  DPR=Math.min(devicePixelRatio||1,LITE?1:1.6);
+  DPR=Math.min(devicePixelRatio||1,LITE?1:2);
   W=Math.round(innerWidth*DPR);H=Math.round(innerHeight*DPR);
   canvas.width=W;canvas.height=H;canvas.style.width=innerWidth+'px';canvas.style.height=innerHeight+'px';
   skyCanvas.width=W;skyCanvas.height=H;skyCanvas.style.width=innerWidth+'px';skyCanvas.style.height=innerHeight+'px';
   S=Math.min(W/1280,H/720);
-  // HUD 单独限幅：竖屏平板上 S 可能只有 0.6，仪表文字会小到读不清
-  HU=clamp(S,.72,1.2);
+  // HUD 以 CSS 像素为基准限幅后再乘 DPR：高 DPR 平板上仪表才不会缩成小字
+  const cssS=Math.min(innerWidth/1280,innerHeight/720);
+  HU=clamp(cssS,.72,1.2)*DPR;
   focalMain=(W*.5)/Math.tan(FOV*.5);
   RW=clamp(Math.round(W*(LITE?.50:.60)*state.quality),LITE?260:380,LITE?620:940);
   RH=Math.round(RW*1.56);
@@ -2132,15 +2190,23 @@ function drawSky(c){
     glow.addColorStop(1,'rgba(0,0,0,0)');
     c.fillStyle=glow;c.fillRect(-bigW/2,skyH-bigH/2,bigW,bigH);
   }
-  // 多层积云（可平铺噪声纹理，视差随航向）
+  // 多层积云：视差同时随航向与世界位移变化，太阳入镜时叠加受光面
   if(cloudTex){
     const layers=[{y:-.40,a:.70,speed:.22},{y:-.22,a:.58,speed:.38},{y:-.075,a:.40,speed:.60}];
     if(LITE)layers.length=2;
+    const travel=state.x*Math.sin(state.yaw)+state.z*Math.cos(state.yaw);
+    const warm=visible?clamp(1-Math.abs(diff)/1.45,0,1)*.32:0;
     for(const L of layers){
       const cw=W*1.15,ch=H*.30;
-      const off=((-state.yaw*focalMain*L.speed*.5)%cw+cw)%cw;
+      const off=((-state.yaw*focalMain*L.speed*.5-travel*L.speed*.035)%cw+cw)%cw;
+      const yy=skyH+L.y*H-ch*.5;
       c.globalAlpha=L.a;
-      for(let x=-cw*1.5+off;x<cw*1.5;x+=cw)c.drawImage(cloudTex,x,skyH+L.y*H-ch*.5,cw,ch);
+      for(let x=-cw*1.5+off;x<cw*1.5;x+=cw)c.drawImage(cloudTex,x,yy,cw,ch);
+      if(warm>0&&cloudWarm){
+        c.globalCompositeOperation='lighter';c.globalAlpha=L.a*warm;
+        for(let x=-cw*1.5+off;x<cw*1.5;x+=cw)c.drawImage(cloudWarm,x,yy,cw,ch);
+        c.globalCompositeOperation='source-over';
+      }
     }
     c.globalAlpha=1;
   }
@@ -2576,13 +2642,19 @@ function buildMenu(){
   const quals=['流畅','标准','高清'],qVals=[.72,1,1.3];
   mkChips($('#qualChips'),quals,qVals.indexOf(state.quality),i=>{state.quality=qVals[i];resize();});
 }
+function enableTouchUI(){
+  // 只要设备具备触摸能力就启用触摸层。旧逻辑用 (pointer:fine) 否决，
+  // 但许多平板同时报告 fine（触控笔/鼠标），结果被误判成 PC 而隐藏全部触摸控件。
+  let coarse=false;try{coarse=matchMedia('(pointer: coarse)').matches;}catch(e){}
+  const show=((CAP.touch||coarse||navigator.maxTouchPoints>0)||QS.has('touch'))&&!QS.has('notouch');
+  $('#touch').classList.toggle('hide',!show);
+  document.body.classList.toggle('touchui',show);
+  return show;
+}
 $('#startBtn').onclick=()=>{
   AudioSys.init();AudioSys.resume();
   $('#menu').classList.add('hide');
-  let fine=false;try{fine=matchMedia('(pointer: fine)').matches;}catch(e){}
-  const coarse=(()=>{try{return matchMedia('(pointer: coarse)').matches;}catch(e){return false;}})();
-  // 部分学习机 WebView 的 pointer:coarse 媒体查询失效，用 ontouchstart / maxTouchPoints 兜底
-  $('#touch').classList.toggle('hide',!(coarse||(CAP.touch&&!fine)));
+  enableTouchUI();
   state.mode='fly';resetFlight();toast('操纵杆已就绪 · 祝你飞行愉快');
 };
 $('#resumeBtn').onclick=()=>togglePause();
@@ -2613,6 +2685,7 @@ async function boot(){
   state.x=START.x;state.z=START.z;state.y=sampleH(START.x,START.z)+285;state.yaw=START.yaw;
   if(AUTO){
     state.mode='fly';resetFlight();
+    enableTouchUI();
     if(QS.has('alt'))state.y=sampleH(state.x,state.z)+parseFloat(QS.get('alt'));
     if(QS.has('yaw'))state.yaw=parseFloat(QS.get('yaw'));
     if(QS.has('pitch'))state.pitch=parseFloat(QS.get('pitch'));

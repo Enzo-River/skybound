@@ -261,6 +261,10 @@ const BUCKET=170;
 
 let seedRnd=20261128;
 function rnd(){seedRnd=(Math.imul(seedRnd,1664525)+1013904223)>>>0;return seedRnd/4294967296;}
+// 新增地物用独立随机序列：不扰动原有村庄/森林/起飞视角的确定性布局
+let seedRnd2=20261130;
+function rnd2(){seedRnd2=(Math.imul(seedRnd2,1664525)+1013904223)>>>0;return seedRnd2/4294967296;}
+const T_HOUSE=0,T_CONIFER=1,T_CHURCH=2,T_BROAD=3,T_FIELD=4,T_FENCE=5;
 
 function hIndex(i,j){return ((j%GRID)+GRID)%GRID*GRID+((i%GRID)+GRID)%GRID;}
 function sampleH(wx,wz){
@@ -401,30 +405,78 @@ async function buildWorld(prog){
     const bx=clamp(Math.floor(o.x/BUCKET),0,BN-1),bz=clamp(Math.floor(o.z/BUCKET),0,BN-1);
     buckets[bz*BN+bx].push(o);objects.push(o);
   }
+  // 田块围篱：局部 x 轴遵循 solid put 的 (cos,-sin) 世界朝向约定
+  function addFenceSeg(wx,wz,ang,len){
+    const x=(wx+WORLD*2)%WORLD,z=(wz+WORLD*2)%WORLD;
+    addObj({x,z,y:sampleH(x,z)+.18,t:T_FENCE,w:len*.5,
+            hh:1.55+rnd2()*.45,rot:ang,c:rnd2()<.30?1:0,sz:0});
+  }
   for(const v of villages){
     const n=16+((rnd()*22)|0),ang=rnd()*TAU;
     for(let k=0;k<n;k++){
       const a=ang+rnd()*TAU,d=18+Math.sqrt(rnd())*135;
       const x=(v.x+Math.cos(a)*d+WORLD)%WORLD,z=(v.z+Math.sin(a)*d*.8+WORLD)%WORLD;
       const h=sampleH(x,z);if(h<9||h>135)continue;
-      addObj({x,z,y:h,t:0,w:7+rnd()*5,hh:8+rnd()*6,rh:5+rnd()*4,
+      addObj({x,z,y:h,t:T_HOUSE,w:7+rnd()*5,hh:8+rnd()*6,rh:5+rnd()*4,
               rot:rnd()*TAU,c:((rnd()*3)|0),sz:0});
     }
     for(let k=0;k<20;k++){
       const a=rnd()*TAU,d=30+rnd()*190;
       const x=(v.x+Math.cos(a)*d+WORLD)%WORLD,z=(v.z+Math.sin(a)*d+WORLD)%WORLD;
-      addObj({x,z,y:sampleH(x,z),t:1,w:5+rnd()*5,hh:9+rnd()*7,c:((rnd()*3)|0),sz:0});
+      // 原 rnd 调用顺序保持不变，阔叶替换只走独立随机序列
+      const rw=5+rnd()*5,rh=9+rnd()*7,cc=(rnd()*3)|0,broad=rnd2()<.52;
+      addObj({x,z,y:sampleH(x,z),t:broad?T_BROAD:T_CONIFER,
+              w:broad?rw*1.45:rw,hh:broad?rh*1.24:rh,c:cc,sz:0});
     }
     // 村中地标：尖顶教堂，让聚落在低空一眼可辨
     const lx=(v.x+(rnd()-.5)*46+WORLD)%WORLD,lz=(v.z+(rnd()-.5)*46+WORLD)%WORLD;
-    addObj({x:lx,z:lz,y:sampleH(lx,lz),t:2,w:9,hh:24+rnd()*10,rh:17,c:0,sz:0});
+    addObj({x:lx,z:lz,y:sampleH(lx,lz),t:T_CHURCH,w:9,hh:24+rnd()*10,rh:17,c:0,sz:0});
+    // 村外耕地：平坦地块 + 沿边木/石围篱，避免与房屋渲染争用同一个随机序列
+    for(let f=0;f<3;f++){
+      let fx=0,fz=0,fh=0,rot=0,hw=0,hd=0,ok=false;
+      for(let tries=0;tries<10;tries++){
+        const a=rnd2()*TAU,d=170+rnd2()*240;
+        fx=(v.x+Math.cos(a)*d+WORLD)%WORLD;fz=(v.z+Math.sin(a)*d+WORLD)%WORLD;
+        fh=sampleH(fx,fz);
+        if(fh<11||fh>110||WATER[hIndex((fx/CELL)|0,(fz/CELL)|0)])continue;
+        rot=rnd2()*TAU;hw=17+rnd2()*9;hd=hw*.55;
+        const cs=Math.cos(rot),sn=Math.sin(rot);
+        let flat=true;
+        for(const q of [[hw,0],[-hw,0],[0,hd],[0,-hd]]){
+          const px=(fx+q[0]*cs+q[1]*sn+WORLD*2)%WORLD;
+          const pz=(fz-q[0]*sn+q[1]*cs+WORLD*2)%WORLD;
+          if(Math.abs(sampleH(px,pz)-fh)>3.6||WATER[hIndex((px/CELL)|0,(pz/CELL)|0)]){
+            flat=false;break;
+          }
+        }
+        if(flat){ok=true;break;}
+      }
+      if(!ok)continue;
+      addObj({x:fx,z:fz,y:fh+.55,t:T_FIELD,w:hw,hh:2.2+rnd2()*1.2,
+              rot,c:(rnd2()*3)|0,sz:0});
+      const cs=Math.cos(rot),sn=Math.sin(rot);
+      const nx=Math.max(3,Math.ceil(hw*2/11.5));
+      for(let q=0;q<nx;q++){
+        const lx=-hw+(q+.5)*hw*2/nx,len=hw*2/nx*.96;
+        for(const side of [-1,1])
+          addFenceSeg(fx+lx*cs+side*hd*sn,fz-lx*sn+side*hd*cs,rot,len);
+      }
+      const nz=Math.max(2,Math.ceil(hd*2/11.5));
+      for(let q=0;q<nz;q++){
+        const lz=-hd+(q+.5)*hd*2/nz,len=hd*2/nz*.96;
+        addFenceSeg(fx+hw*cs+lz*sn,fz-hw*sn+lz*cs,rot-Math.PI/2,len);
+      }
+    }
   }
   // 林地树木（按森林掩膜撒点）
   for(let k=0;k<13000;k++){
     const x=rnd()*WORLD,z=rnd()*WORLD;
     const idx=hIndex((x/CELL)|0,(z/CELL)|0);
     if(FOREST[idx]<110||WATER[idx])continue;
-    addObj({x,z,y:sampleH(x,z),t:1,w:5+rnd()*6,hh:10+rnd()*9,c:((rnd()*3)|0),sz:0});
+    const rw=5+rnd()*6,rh=10+rnd()*9,cc=(rnd()*3)|0;
+    const h=sampleH(x,z),broad=h<105&&FOREST[idx]<190&&rnd2()<.36;
+    addObj({x,z,y:h,t:broad?T_BROAD:T_CONIFER,
+            w:broad?rw*1.38:rw,hh:broad?rh*1.16:rh,c:cc,sz:0});
   }
   prog('正在安放村庄与树丛…',.9);await tick();
   return villages;
@@ -1730,7 +1782,7 @@ void main(){
 let scGL=null,scTerrProg=null,scSprProg=null,scSolidProg=null,scFBO=null,scQuad=null,scSprBuf=null,scSolidBuf=null;
 let scTexH=null,scTexC=null,scAtlas=null,scAtlasMap={},scU={},scSU={},scSolidU={};
 let scArr=null,scCap=0,scSolidArr=null,scSolidCap=0,scOK=false,scLowT=0,scMaxH=1000;
-let scStat={h:0,c:0,t:0,skip:0,spr:0,solid:0};
+let scStat={h:0,c:0,t:0,b:0,f:0,fc:0,skip:0,spr:0,solid:0};
 function glCompile(g,type,src){
   const s=g.createShader(type);g.shaderSource(s,src);g.compileShader(s);
   if(!g.getShaderParameter(s,g.COMPILE_STATUS))throw new Error(String(g.getShaderInfoLog(s)).slice(0,160));
@@ -1860,22 +1912,28 @@ function glGuard(){
    由 WebGL 深度测试完成山体遮挡，彻底替代 CPU depthBuf 与 putImageData。 */
 const SC_ATLAS_CELL=112;
 function buildSceneAtlas(){
-  const cols=7,rows=3,cw=SC_ATLAS_CELL;
+  const cols=9,rows=2,cw=SC_ATLAS_CELL;
   const cv=document.createElement('canvas');cv.width=cols*cw;cv.height=rows*cw;
   const c=cv.getContext('2d');
   c.clearRect(0,0,cv.width,cv.height);
-  // 每类图形的世界包围盒的一半（与 buildSceneSprites 的 ww/hh 公式一致）
-  const shape={0:{w:10*1.16,h:(14+8)*1.10},2:{w:10*.9,h:(14+8)*1.06},1:{w:10*1.05,h:14*1.35}};
+  // 每类图形的世界包围盒半宽/高度（与 buildSceneSprites 的 ww/hh 公式一致）
+  const shape={0:{w:10*1.16,h:(14+8)*1.10},1:{w:10*1.05,h:14*1.35},2:{w:10*.9,h:(14+8)*1.06},
+               3:{w:10*1.70,h:14*1.55},4:{w:24*1.05,h:2.8*2.9},5:{w:9*1.10,h:1.5*1.8}};
+  const proto=[{w:10,hh:14,rh:8},{w:10,hh:14,rh:8},{w:10,hh:14,rh:8},
+               {w:10,hh:14,rh:0},{w:24,hh:2.8,rh:0},{w:9,hh:1.5,rh:0}];
   let ci=0;
-  for(let t=0;t<3;t++)for(let col=0;col<3;col++){
+  for(let t=0;t<6;t++)for(let col=0;col<3;col++){
     const cx=ci%cols*cw,cy=((ci/cols)|0)*cw;
     // k 让图形填满格子（留 6% 边距），锚点（脚底）放在格子底部
     const sh=shape[t],k=(cw*.88)/Math.max(sh.w*2,sh.h);
     c.save();c.translate(cx+cw/2,cy+cw*.94);
-    const o={t,w:10,hh:14,rh:8,c:col};
-    if(t===0)drawHouse(c,0,0,k,o);
-    else if(t===2)drawChurch(c,0,0,k,o);
-    else drawTree(c,0,0,k,o);
+    const pr=proto[t],o={t,w:pr.w,hh:pr.hh,rh:pr.rh,c:col};
+    if(t===T_HOUSE)drawHouse(c,0,0,k,o);
+    else if(t===T_CHURCH)drawChurch(c,0,0,k,o);
+    else if(t===T_CONIFER)drawTree(c,0,0,k,o);
+    else if(t===T_BROAD)drawBroadleaf(c,0,0,k,o);
+    else if(t===T_FIELD)drawField(c,0,0,k,o);
+    else drawFence(c,0,0,k,o);
     c.restore();
     // UNPACK_FLIP_Y_WEBGL=false：纹理 v=0 对应 canvas 顶部，直接按 canvas y 映射
     scAtlasMap[t+'_'+col]={u:cx/cv.width,v:cy/cv.height,du:cw/cv.width,dv:cw/cv.height};
@@ -2057,7 +2115,9 @@ function solidColors(){
   if(_solidCol)return _solidCol;
   const hx=s=>[parseInt(s.slice(1,3),16)/255,parseInt(s.slice(3,5),16)/255,parseInt(s.slice(5,7),16)/255];
   _solidCol={wall:HOUSE_WALL.map(hx),roof:HOUSE_ROOF.map(hx),tree:TREE_COL.map(hx),
-    stone:hx('#c9c3b4'),steeple:hx('#8a4f40'),trunk:hx('#584634')};
+    broad:BROAD_COL.map(hx),crop:CROP_COL.map(hx),
+    stone:hx('#c9c3b4'),fstone:hx('#b0aa9d'),steeple:hx('#8a4f40'),trunk:hx('#584634'),
+    soil:hx('#8b7050'),wood:hx('#7d6647')};
   return _solidCol;
 }
 function buildSceneSolids(horizon,F,cy,sy,cyw){
@@ -2065,7 +2125,7 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
   const cx=state.x,cz=state.z,CO=solidColors();
   const bminX=Math.floor((cx-SOLID_REACH)/BUCKET),bmaxX=Math.ceil((cx+SOLID_REACH)/BUCKET);
   const bminZ=Math.floor((cz-SOLID_REACH)/BUCKET),bmaxZ=Math.ceil((cz+SOLID_REACH)/BUCKET);
-  const need=60000*9;
+  const need=80000*9;
   if(!scSolidArr||scSolidCap<need){scSolidCap=need;scSolidArr=new Float32Array(need);}
   const A=scSolidArr;let p=0,cnt=0;
   const put=(lx,ly,lz,nx,ny,nz,col,cs,sn,ox0,oz0,oy,sway)=>{
@@ -2093,8 +2153,9 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
       const o=bucket[k],ox0=wrapDelta(o.x-cx),oz0=wrapDelta(o.z-cz);
       const zc=ox0*sy+oz0*cyw;if(zc<5||zc>SOLID_REACH)continue;
       const xc=ox0*cyw-oz0*sy;if(Math.abs(xc)>zc*1.25+50)continue;
-      const oy=o.y,ang=o.t===0?o.rot:(o.x*.7+o.z*.31),cs=Math.cos(ang),sn=Math.sin(ang);
-      if(o.t===0){ // ——房屋：四面墙 + 双坡屋顶 + 山墙 + 窗——
+      const oy=o.y,ang=(o.t===T_HOUSE||o.t===T_FIELD||o.t===T_FENCE)?o.rot:(o.x*.7+o.z*.31),
+            cs=Math.cos(ang),sn=Math.sin(ang);
+      if(o.t===T_HOUSE){ // ——房屋：四面墙 + 双坡屋顶 + 山墙 + 窗——
         const hw=o.w*1.05,hd=o.w*.82,hh=o.hh,rh=o.rh,wall=CO.wall[o.c%3],roof=CO.roof[o.c%3];
         quad([-hw,0,hd],[hw,0,hd],[hw,hh,hd],[-hw,hh,hd],[0,0,1],cs,sn,ox0,oz0,oy,wall);
         quad([hw,0,-hd],[-hw,0,-hd],[-hw,hh,-hd],[hw,hh,-hd],[0,0,-1],cs,sn,ox0,oz0,oy,wall);
@@ -2113,7 +2174,7 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
                  [0,0,1],cs,sn,ox0,oz0,oy,CO.stone);
           }
         }
-      }else if(o.t===2){ // ——教堂：石砌塔身 + 四棱锥尖顶——
+      }else if(o.t===T_CHURCH){ // ——教堂：石砌塔身 + 四棱锥尖顶——
         const hw=o.w*.82,hd=o.w*.72,hh=o.hh,rh=o.rh;
         quad([-hw,0,hd],[hw,0,hd],[hw,hh,hd],[-hw,hh,hd],[0,0,1],cs,sn,ox0,oz0,oy,CO.stone);
         quad([hw,0,-hd],[-hw,0,-hd],[-hw,hh,-hd],[hw,hh,-hd],[0,0,-1],cs,sn,ox0,oz0,oy,CO.stone);
@@ -2126,7 +2187,7 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
                      [[-hw,hh,hd],[-hw,hh,-hd],apex,[-hd,rh,0]]];
         for(const f of faces){const n=f[3],iv=1/Math.hypot(n[0],n[1],n[2]);
           tri(f[0],f[1],f[2],[n[0]*iv,n[1]*iv,n[2]*iv],cs,sn,ox0,oz0,oy,CO.steeple,0,0,0);}
-      }else{ // ——树：树干 + 两层错落树冠，冠层随风摆——
+      }else if(o.t===T_CONIFER){ // ——针叶树：树干 + 两层错落树冠，冠层随风摆——
         const hh=o.hh,crown=CO.tree[o.c%3],tw=o.w*.13;
         quad([-tw,0,tw],[tw,0,tw],[tw,hh*.46,tw],[-tw,hh*.46,tw],[0,0,1],cs,sn,ox0,oz0,oy,CO.trunk);
         quad([tw,0,-tw],[-tw,0,-tw],[-tw,hh*.46,-tw],[tw,hh*.46,-tw],[0,0,-1],cs,sn,ox0,oz0,oy,CO.trunk);
@@ -2145,6 +2206,65 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
             const n=[mx*iv,.55,mz*iv];
             quad(a,b,c,d,n,cs,sn,ox0,oz0,oy,crown,sway);
           }
+        }
+      }else if(o.t===T_BROAD){ // ——阔叶树：分叉干 + 三簇不规则伞形冠——
+        const hh=o.hh,crown=CO.broad[o.c%3],tw=o.w*.085;
+        quad([-tw,0,tw],[tw,0,tw],[tw,hh*.62,tw],[-tw,hh*.62,tw],[0,0,1],cs,sn,ox0,oz0,oy,CO.trunk);
+        quad([tw,0,-tw],[-tw,0,-tw],[-tw,hh*.62,-tw],[tw,hh*.62,-tw],[0,0,-1],cs,sn,ox0,oz0,oy,CO.trunk);
+        quad([tw,0,tw],[tw,0,-tw],[tw,hh*.62,-tw],[tw,hh*.62,tw],[1,0,0],cs,sn,ox0,oz0,oy,CO.trunk);
+        const sway=(lx,ly,lz)=>WX.wind*Math.max(0,(ly-hh*.3)/hh)*4.2*
+          Math.sin(WX.t*1.15+o.x*.027+o.z*.019);
+        const lobes=[[-o.w*.62,hh*.80,0,o.w*.62],
+                     [o.w*.58,hh*.74,o.w*.16,o.w*.58],
+                     [0,hh*1.04,-o.w*.10,o.w*.70]];
+        for(let li=0;li<lobes.length;li++){
+          const C=lobes[li],r=C[3],rot=li*.73,cc0=Math.cos(rot),ss0=Math.sin(rot);
+          const sh=li===1?1.06:li===2?.93:1,leaf=[crown[0]*sh,crown[1]*sh,crown[2]*sh];
+          const ring=(y,rad)=>{const v=[];for(let q=0;q<7;q++){
+            const a=q/7*TAU,lx=Math.cos(a)*rad*(1+.16*Math.sin(a*3+li)+.08*Math.cos(a*5+li*2)),
+                  lz=Math.sin(a)*rad*.86;
+            v.push([C[0]+lx*cc0-lz*ss0,y,C[2]+lx*ss0+lz*cc0]);}return v;};
+          const lo=ring(C[1]-r*.34,r),hi=ring(C[1]+r*.34,r*.38);
+          for(let q=0;q<7;q++){
+            const q2=(q+1)%7,a=lo[q],b=lo[q2],c=hi[q2],d=hi[q];
+            const mx=(a[0]+b[0])*.5-C[0],mz=(a[2]+b[2])*.5-C[2],iv=1/(Math.hypot(mx,mz)||1);
+            quad(a,b,c,d,[mx*iv,.48,mz*iv],cs,sn,ox0,oz0,oy,leaf,sway);
+          }
+        }
+      }else if(o.t===T_FIELD){ // ——农田：土垄 + 近景作物叶——
+        const hw=o.w,hd=o.w*.55,crop=CO.crop[o.c%3],near=zc<230;
+        const rows=Math.max(5,Math.min(10,Math.round(hw/3.1)));
+        for(let q=0;q<rows;q++){
+          const lx=-hw+(q+.5)*hw*2/rows,rw=hw/rows*.68*(1+.07*Math.sin(q*2.7));
+          const soil=q%2?CO.soil:[CO.soil[0]*.92,CO.soil[1]*.92,CO.soil[2]*.92];
+          quad([lx-rw,.18,-hd],[lx+rw,.18,-hd],[lx+rw,.18,hd],[lx-rw,.18,hd],
+               [0,1,0],cs,sn,ox0,oz0,oy,soil);
+          quad([lx-rw,.18,-hd],[lx-rw,-.05,-hd],[lx-rw,-.05,hd],[lx-rw,.18,hd],
+               [-1,0,0],cs,sn,ox0,oz0,oy,soil);
+          if(!near)continue;
+          for(let s=0;s<4;s++){
+            const lz=-hd+(s+.5)*hd*2/4,py=.18+o.hh*.55;
+            const cp=s%2?crop:[crop[0]*.90,crop[1]*.90,crop[2]*.90];
+            tri([lx-rw*.35,.18,lz],[lx+rw*.35,.18,lz],[lx,py,lz+o.hh*.24],
+                [0,.35,1],cs,sn,ox0,oz0,oy,cp,0,0,0);
+            tri([lx,.18,lz-rw*.34],[lx,.18,lz+rw*.34],[lx+rw*.20,py,lz-o.hh*.22],
+                [1,.35,0],cs,sn,ox0,oz0,oy,cp,0,0,0);
+          }
+        }
+      }else{ // ——篱笆：木/石立柱 + 两道横杆——
+        const hw=o.w,hh=o.hh,mat=o.c?CO.fstone:CO.wood;
+        for(let q=0;q<3;q++){
+          const lx=-hw+q*hw*2/2,pw=.17;
+          quad([lx-pw,0,.08],[lx+pw,0,.08],[lx+pw,hh,.08],[lx-pw,hh,.08],
+               [0,0,1],cs,sn,ox0,oz0,oy,mat);
+          quad([lx+pw,0,-.08],[lx-pw,0,-.08],[lx-pw,hh,-.08],[lx+pw,hh,-.08],
+               [0,0,-1],cs,sn,ox0,oz0,oy,mat);
+        }
+        for(const hy of [hh*.36,hh*.76]){
+          quad([-hw,hy-.13,.12],[hw,hy-.13,.12],[hw,hy+.13,.12],[-hw,hy+.13,.12],
+               [0,0,1],cs,sn,ox0,oz0,oy,mat);
+          quad([hw,hy-.13,-.12],[-hw,hy-.13,-.12],[-hw,hy+.13,-.12],[hw,hy+.13,-.12],
+               [0,0,-1],cs,sn,ox0,oz0,oy,mat);
         }
       }
       if(p>A.length-120)break;
@@ -2172,15 +2292,17 @@ function buildSceneSprites(horizon,F,cy,sy,cyw){
       const o=bucket[k],ox=wrapDelta(o.x-cx),oz=wrapDelta(o.z-cz);
       const zc=ox*fwdX+oz*fwdZ;if(zc<3||zc>reach)continue;
       const xc=ox*cyw-oz*sy;if(Math.abs(xc)>zc*1.25+40)continue;
+      // 田块/围篱只在中景显示：远景缩成噪点，近景交给 3D 体块
+      if((o.t===T_FIELD||o.t===T_FENCE)&&zc>720)continue;
       // 拟真开启：近景交给 3D 体块，sprite 只画中远景，避免两套几何重叠
       if(REAL_SOLID&&zc<SOLID_REACH)continue;
-      (o.t===1?trees:buildings).push({o,zc,xc,ox,oz});
+      (o.t===T_CONIFER||o.t===T_BROAD?trees:buildings).push({o,zc,xc,ox,oz});
     }
   }
   trees.sort((a,b)=>a.zc-b.zc);
   const maxTrees=LITE?400:760;if(trees.length>maxTrees)trees.length=maxTrees;
   const list=buildings.concat(trees);list.sort((a,b)=>b.zc-a.zc);
-  scStat.h=0;scStat.c=0;scStat.t=0;scStat.skip=0;scStat.spr=0;
+  scStat.h=0;scStat.c=0;scStat.t=0;scStat.b=0;scStat.f=0;scStat.fc=0;scStat.skip=0;scStat.spr=0;
   if(!scArr||scCap<list.length*42){scCap=Math.max(list.length*42,8192);scArr=new Float32Array(scCap);}
   let p=0;
   for(let n=0;n<list.length;n++){
@@ -2195,20 +2317,23 @@ function buildSceneSprites(horizon,F,cy,sy,cyw){
     const dl=Math.hypot(it.ox,it.oz)||1;
     const sunF=clamp((it.ox*0.68+it.oz*0.73)/dl,0,1);
     // 教堂 sprite 在 GL 图集路径下存在尖顶拉伸伪影，改由 2D 回退路径呈现；GL 路径保留房屋与树木。
-    if(o.t===2){scStat.skip++;continue;}
+    if(o.t===T_CHURCH){scStat.skip++;continue;}
     const spr=scAtlasMap[o.t+'_'+o.c];if(!spr)continue;
-    // sprite 世界尺寸：墙宽 w*k，总高约 (hh+rh)*k，图集格内锚点在底部中心
+    // sprite 世界尺寸与图集 shape/proto 保持一致，锚点在底部中心
     let ww,hh;
-    if(o.t===0){ww=o.w*k*1.16;hh=(o.hh+o.rh)*k*1.10;}
-    else if(o.t===2){ww=o.w*k*.9;hh=(o.hh+o.rh)*k*1.06;}
+    if(o.t===T_HOUSE){ww=o.w*k*1.16;hh=(o.hh+o.rh)*k*1.10;}
+    else if(o.t===T_CHURCH){ww=o.w*k*.9;hh=(o.hh+o.rh)*k*1.06;}
+    else if(o.t===T_BROAD){ww=o.w*k*1.70;hh=o.hh*k*1.55;}
+    else if(o.t===T_FIELD){ww=o.w*k*1.05;hh=o.hh*k*2.9;}
+    else if(o.t===T_FENCE){ww=o.w*k*1.10;hh=o.hh*k*1.8;}
     else{ww=o.w*k*1.05;hh=o.hh*k*1.35;}
     // 近到贴脸的地物会拉成贯穿全屏的巨柱（相机穿入物体），直接跳过。
     // 教堂 hh 基数大（24~34），阈值取更严的 RH*.34，避免尖顶贯穿天空。
-    const maxH=o.t===2?RH*.34:RH*.7;
+    const maxH=o.t===T_CHURCH?RH*.34:RH*.7;
     if(hh>maxH||ww>RW*.7){scStat.skip++;continue;}
     ww=Math.max(ww,1.2);hh=Math.max(hh,1.2);
     let x0=px-ww,y1=baseY,x1=px+ww,y0=baseY-hh;
-    if(o.t===1){ // 树：整株随风横摆，顶点一起位移保持形状
+    if(o.t===T_CONIFER||o.t===T_BROAD){ // 树：整株随风横摆，顶点一起位移保持形状
       const sway=WX.wind*Math.min(ww*2.2,9)*(.6+.4*Math.sin(WX.t*1.7+o.x*.031+o.z*.017));
       x0+=sway;x1+=sway;
     }
@@ -2220,7 +2345,12 @@ function buildSceneSprites(horizon,F,cy,sy,cyw){
       scArr[p++]=q[i];scArr[p++]=q[i+1];scArr[p++]=q[i+2];scArr[p++]=q[i+3];
       scArr[p++]=zc;scArr[p++]=alpha;scArr[p++]=sunF;
     }
-    if(o.t===0)scStat.h++;else if(o.t===2)scStat.c++;else scStat.t++;
+    if(o.t===T_HOUSE)scStat.h++;
+    else if(o.t===T_CHURCH)scStat.c++;
+    else if(o.t===T_BROAD)scStat.b++;
+    else if(o.t===T_FIELD)scStat.f++;
+    else if(o.t===T_FENCE)scStat.fc++;
+    else scStat.t++;
     scStat.spr++;
   }
   return scStat.spr;
@@ -2327,10 +2457,12 @@ function renderTerrainCPU(){
   drawObjects(horizon,F,cy,sy,cyw);
 }
 
-let drawStat={h:0,c:0,t:0,skip:0};
+let drawStat={h:0,c:0,t:0,b:0,f:0,fc:0,skip:0};
 const HOUSE_WALL=['#e6dcc6','#e8d3b8','#d9d8cd'];
 const HOUSE_ROOF=['#9c5342','#6b5b52','#8a6a4a'];
 const TREE_COL=['#28502f','#32603a','#3c6a3c'];
+const BROAD_COL=['#43783c','#568645','#668f4b'];
+const CROP_COL=['#a89563','#668c4b','#789248'];
 
 function drawObjects(horizon,F,cy,sy,cyw){
   const c=offCtx,cx=state.x,cz=state.z,buildings=[],trees=[];
@@ -2353,7 +2485,8 @@ function drawObjects(horizon,F,cy,sy,cyw){
       if(zc<3||zc>reach)continue;
       const xc=ox*cyw-oz*sy;
       if(Math.abs(xc)>zc*1.25+40)continue;
-      (o.t===1?trees:buildings).push({o,zc,xc});
+      if((o.t===T_FIELD||o.t===T_FENCE)&&zc>720)continue;
+      (o.t===T_CONIFER||o.t===T_BROAD?trees:buildings).push({o,zc,xc});
     }
   }
   // 建筑优先全部保留；树木取最近的 760 棵，再按远→近绘制保证遮挡正确
@@ -2361,7 +2494,7 @@ function drawObjects(horizon,F,cy,sy,cyw){
   const maxTrees=LITE?400:760;if(trees.length>maxTrees)trees.length=maxTrees;
   const list=buildings.concat(trees);
   list.sort((a,b)=>b.zc-a.zc);
-  drawStat.h=0;drawStat.c=0;drawStat.t=0;drawStat.skip=0;
+  drawStat.h=0;drawStat.c=0;drawStat.t=0;drawStat.b=0;drawStat.f=0;drawStat.fc=0;drawStat.skip=0;
   for(let n=0;n<list.length;n++){
     const it=list[n],o=it.o,zc=it.zc;
     const px=RW*.5+it.xc*F/zc;
@@ -2373,8 +2506,11 @@ function drawObjects(horizon,F,cy,sy,cyw){
     if(zc>dep*1.07+6){drawStat.skip++;continue;}
     const k=F/zc,alpha=clamp(1-Math.pow(zc/1500,1.5)*.92,.06,1);
     c.globalAlpha=alpha;
-    if(o.t===0){drawHouse(c,px,baseY,k,o);drawStat.h++;}
-    else if(o.t===2){drawChurch(c,px,baseY,k,o);drawStat.c++;}
+    if(o.t===T_HOUSE){drawHouse(c,px,baseY,k,o);drawStat.h++;}
+    else if(o.t===T_CHURCH){drawChurch(c,px,baseY,k,o);drawStat.c++;}
+    else if(o.t===T_BROAD){drawBroadleaf(c,px,baseY,k,o);drawStat.b++;}
+    else if(o.t===T_FIELD){drawField(c,px,baseY,k,o);drawStat.f++;}
+    else if(o.t===T_FENCE){drawFence(c,px,baseY,k,o);drawStat.fc++;}
     else {drawTree(c,px,baseY,k,o);drawStat.t++;}
   }
   c.globalAlpha=1;
@@ -2556,6 +2692,91 @@ function drawTree(c,x,y,k,o){
     c.ellipse(x+w*.30,y-hh*1.10,w*.26,w*.18,.2,0,TAU);c.fill();
   }
   c.restore();
+}
+function drawBroadleaf(c,x,y,k,o){
+  const w=o.w*k,hh=o.hh*k,det=w>4;
+  const sway=WX.wind*Math.min(w*2.6,8)*(.6+.4*Math.sin(WX.t*1.15+o.x*.027+o.z*.019));
+  if(w<.7){c.fillStyle=BROAD_COL[o.c];c.fillRect(x-.8,y-hh,1.6,Math.max(1,hh));return;}
+  c.save();c.translate(sway,0);
+  c.fillStyle='rgba(24,42,28,.22)';
+  c.beginPath();c.ellipse(x+w*.4,y,w*1.25,Math.max(.7,w*.28),0,0,TAU);c.fill();
+  // 主干 + 两根分叉，打破棒状剪影
+  c.lineCap='round';c.strokeStyle='#5b4a34';c.lineWidth=Math.max(.9,w*.15);
+  c.beginPath();c.moveTo(x,y);c.lineTo(x-w*.06,y-hh*.62);c.stroke();
+  if(det){
+    c.lineWidth=Math.max(.5,w*.075);
+    c.beginPath();c.moveTo(x-w*.04,y-hh*.50);c.lineTo(x-w*.60,y-hh*.82);
+    c.moveTo(x-w*.02,y-hh*.54);c.lineTo(x+w*.56,y-hh*.78);c.stroke();
+  }
+  const col=BROAD_COL[o.c];
+  const lobes=det?[
+    [x-w*.72,y-hh*.74,w*.78],[x+w*.68,y-hh*.70,w*.74],
+    [x-w*.18,y-hh*1.10,w*.86],[x+w*.30,y-hh*1.04,w*.80],
+    [x,y-hh*.80,w*.94],[x-w*.06,y-hh*1.26,w*.58]
+  ]:[[x,y-hh*.92,w*1.05],[x-w*.72,y-hh*.66,w*.70],[x+w*.72,y-hh*.64,w*.70]];
+  for(const L of lobes){
+    const lx=L[0],ly=L[1],lr=L[2];
+    const g=c.createRadialGradient(lx-lr*.34,ly-lr*.38,lr*.06,lx,ly,lr*1.2);
+    g.addColorStop(0,'#a6c878');g.addColorStop(.38,col);g.addColorStop(1,'#264a2c');
+    c.fillStyle=g;c.beginPath();
+    const N=det?15:10;
+    for(let i=0;i<=N;i++){
+      const a=i/N*TAU,wob=det?(1+.11*Math.sin(a*4+lx*.31)+.07*Math.cos(a*7-ly*.23)):1;
+      const px=lx+Math.cos(a)*lr*wob,py=ly+Math.sin(a)*lr*.80*wob;
+      if(i===0)c.moveTo(px,py);else c.lineTo(px,py);
+    }
+    c.closePath();c.fill();
+  }
+  if(det){
+    c.fillStyle='rgba(214,236,162,.20)';c.beginPath();
+    c.ellipse(x-w*.60,y-hh*1.14,w*.42,w*.20,-.25,0,TAU);
+    c.ellipse(x+w*.34,y-hh*1.12,w*.34,w*.17,.2,0,TAU);c.fill();
+  }
+  c.restore();
+}
+function drawField(c,x,y,k,o){
+  const w=o.w*k,hh=Math.max(1,o.hh*k*2.9),far=w*.74,farY=y-hh,crop=CROP_COL[o.c];
+  if(w<1.6){c.fillStyle='#8b7050';c.fillRect(x-1,y-1,2,2);return;}
+  c.fillStyle='rgba(28,38,30,.22)';
+  c.beginPath();c.moveTo(x-w,y);c.lineTo(x+w,y);c.lineTo(x+far,farY);c.lineTo(x-far,farY);
+  c.closePath();c.fill();
+  c.fillStyle='#8b7050';
+  c.beginPath();c.moveTo(x-w,y-1);c.lineTo(x+w,y-1);c.lineTo(x+far,farY);c.lineTo(x-far,farY);
+  c.closePath();c.fill();
+  const rows=6;
+  for(let i=0;i<rows;i++){
+    const t=(i+.5)/rows,xb=x-w+t*w*2,xt=x-far+t*far*2,yb=y-1-t;
+    const grd=c.createLinearGradient(0,yb,0,farY);
+    grd.addColorStop(0,'rgba(40,30,20,.30)');grd.addColorStop(.35,crop);
+    grd.addColorStop(1,'rgba(245,230,180,.28)');
+    c.strokeStyle=grd;c.lineWidth=Math.max(.7,w*2/rows*.42);
+    c.beginPath();c.moveTo(xb,yb);c.lineTo(xt,farY);c.stroke();
+  }
+  if(w>9){
+    c.strokeStyle=crop;c.lineWidth=Math.max(.5,w*.014);
+    for(let i=0;i<rows;i++){
+      const t=(i+.5)/rows,xb=x-w+t*w*2;
+      for(let s=0;s<3;s++){
+        const yy=y-1-(s+1)*hh*.17,xx=xb+(y-yy)/(hh||1)*(far-w)*(t-.5)*2;
+        c.beginPath();c.moveTo(xx,yy);c.lineTo(xx,yy-hh*.16);c.stroke();
+      }
+    }
+  }
+}
+function drawFence(c,x,y,k,o){
+  const w=o.w*k,hh=Math.max(1,o.hh*k*1.8),col=o.c?'#b0aa9d':'#7d6647',
+        lit=o.c?'#cfc9bb':'#9c825d';
+  if(w<1.2){c.fillStyle=col;c.fillRect(x-1,y-hh,2,Math.max(1,hh));return;}
+  c.fillStyle='rgba(28,38,30,.20)';c.fillRect(x-w,y-1,w*2,Math.max(1,hh*.09));
+  for(const hy of [hh*.36,hh*.76]){
+    c.fillStyle=col;c.fillRect(x-w,y-hy,w*2,Math.max(.8,hh*.12));
+    c.fillStyle=lit;c.fillRect(x-w,y-hy,w*2,Math.max(.5,hh*.04));
+  }
+  for(let q=0;q<3;q++){
+    const px=x-w+q*w,pw=Math.max(1.2,w*.04);
+    c.fillStyle=col;c.fillRect(px-pw/2,y-hh,pw,hh);
+    c.fillStyle=lit;c.fillRect(px-pw/2,y-hh,Math.max(.4,pw*.28),hh);
+  }
 }
 function roundRect(c,x,y,w,h,r){
   r=Math.min(r,w/2,h/2);
@@ -3079,7 +3300,10 @@ function loop(t){
     if(typeof glGuard==='function')glGuard();
     if(AUTO)diag.textContent=errLog+'FPS='+state.fps+' objects='+objects.length+' RW='+RW+'x'+RH+
       ' alt='+Math.round(state.y)+' spd='+Math.round(state.speed)+' mode='+state.mode+
-      ' drawn h='+drawStat.h+' church='+drawStat.c+' tree='+drawStat.t+' occluded='+drawStat.skip+
+      ' drawn h='+drawStat.h+' church='+drawStat.c+' tree='+drawStat.t+
+      ' broad='+drawStat.b+' field='+drawStat.f+' fence='+drawStat.fc+' occluded='+drawStat.skip+
+      ' kinds='+[0,1,2,3,4,5].map(t=>objects.filter(o=>o.t===t).length).join('/')+
+      ' solid='+scStat.solid+' sb='+scStat.b+' sf='+scStat.f+' sfc='+scStat.fc+
       ' gl='+(ACTIVE_GL_TERR?1:0)+' sceneGL='+(ACTIVE_GL_SCENE?1:0)+' planeGL='+(ACTIVE_GL_PLANE?1:0)+' spr='+scStat.spr+' skip='+scStat.skip+
       ' lite='+(LITE?1:0)+' soft='+(CAP.software?1:0)+' boot='+CAP.bootMs+'ms'+
       ' glhit='+glStat.hit+'/'+glStat.total+' glerr='+glStat.err+
@@ -3233,6 +3457,7 @@ async function boot(){
     if(QS.has('pitch'))state.pitch=parseFloat(QS.get('pitch'));
     if(QS.has('roll'))state.roll=parseFloat(QS.get('roll'));
     diag.textContent=errLog+'WORLD READY objects='+objects.length+
+      ' kinds='+[0,1,2,3,4,5].map(t=>objects.filter(o=>o.t===t).length).join('/')+
       ' RW='+RW+'x'+RH+' gl='+(ACTIVE_GL_TERR?1:0)+' planeGL='+(ACTIVE_GL_PLANE?1:0)+
       ' lite='+(LITE?1:0)+' soft='+(CAP.software?1:0)+' boot='+CAP.bootMs+'ms'+
       ' renderer='+CAP.renderer+(GL_REASON?' '+GL_REASON:'');

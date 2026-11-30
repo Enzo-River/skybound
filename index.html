@@ -2117,7 +2117,7 @@ function solidColors(){
   _solidCol={wall:HOUSE_WALL.map(hx),roof:HOUSE_ROOF.map(hx),tree:TREE_COL.map(hx),
     broad:BROAD_COL.map(hx),crop:CROP_COL.map(hx),
     stone:hx('#c9c3b4'),fstone:hx('#b0aa9d'),steeple:hx('#8a4f40'),trunk:hx('#584634'),
-    soil:hx('#8b7050'),wood:hx('#7d6647')};
+    soil:hx('#8b7050'),wood:hx('#7d6647'),grass:hx('#6a9950')};
   return _solidCol;
 }
 function buildSceneSolids(horizon,F,cy,sy,cyw){
@@ -2208,7 +2208,7 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
           }
         }
       }else if(o.t===T_BROAD){ // ——阔叶树：分叉干 + 三簇不规则伞形冠——
-        const hh=o.hh,crown=CO.broad[o.c%3],tw=o.w*.085;
+        const hh=o.hh,crown=CO.broad[o.c%3],tw=o.w*.085,leafDetail=zc<SOLID_REACH;
         quad([-tw,0,tw],[tw,0,tw],[tw,hh*.62,tw],[-tw,hh*.62,tw],[0,0,1],cs,sn,ox0,oz0,oy,CO.trunk);
         quad([tw,0,-tw],[-tw,0,-tw],[-tw,hh*.62,-tw],[tw,hh*.62,-tw],[0,0,-1],cs,sn,ox0,oz0,oy,CO.trunk);
         quad([tw,0,tw],[tw,0,-tw],[tw,hh*.62,-tw],[tw,hh*.62,tw],[1,0,0],cs,sn,ox0,oz0,oy,CO.trunk);
@@ -2228,7 +2228,26 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
           for(let q=0;q<7;q++){
             const q2=(q+1)%7,a=lo[q],b=lo[q2],c=hi[q2],d=hi[q];
             const mx=(a[0]+b[0])*.5-C[0],mz=(a[2]+b[2])*.5-C[2],iv=1/(Math.hypot(mx,mz)||1);
-            quad(a,b,c,d,[mx*iv,.48,mz*iv],cs,sn,ox0,oz0,oy,leaf,sway);
+            const nn=[mx*iv,.48,mz*iv];
+            quad(a,b,c,d,nn,cs,sn,ox0,oz0,oy,leaf,sway);
+            if(!leafDetail)continue;
+            // 冠面外挑碎叶：每面 3 片，亮度扰动模拟叶面朝向差异
+            const mid=[(a[0]+b[0]+c[0]+d[0])*.25,(a[1]+b[1]+c[1]+d[1])*.25,
+                       (a[2]+b[2]+c[2]+d[2])*.25];
+            const ex=b[0]-a[0],ez=b[2]-a[2],eln=Math.hypot(ex,ez)||1,tx=ex/eln,tz=ez/eln;
+            for(let j=0;j<4;j++){
+              const f=(j-1.5)*.26+.12*Math.sin(q*3.1+li*2+j*1.9);
+              const bx=mid[0]+tx*r*f+nn[0]*r*.10,by=mid[1]+nn[1]*r*.10,
+                    bz=mid[2]+tz*r*f+nn[2]*r*.10;
+              const lr=r*(.25+.07*Math.sin(q*2.7+j*4.1+li));
+              const p1=[bx-tx*lr*.62,by-lr*.12,bz-tz*lr*.62];
+              const p2=[bx+tx*lr*.62,by+lr*.10,bz+tz*lr*.62];
+              const p3=[bx+nn[0]*lr*1.25+tx*lr*.20,by+nn[1]*lr*1.05,
+                        bz+nn[2]*lr*1.25+tz*lr*.20];
+              const lv=.80+.38*(.5+.5*Math.sin(q*4.3+j*2.2+li*1.7));
+              const lc=[leaf[0]*lv,leaf[1]*lv,leaf[2]*lv];
+              tri(p1,p2,p3,nn,cs,sn,ox0,oz0,oy,lc,sway(p1),sway(p2),sway(p3));
+            }
           }
         }
       }else if(o.t===T_FIELD){ // ——农田：土垄 + 近景作物叶——
@@ -2249,6 +2268,28 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
                 [0,.35,1],cs,sn,ox0,oz0,oy,cp,0,0,0);
             tri([lx,.18,lz-rw*.34],[lx,.18,lz+rw*.34],[lx+rw*.20,py,lz-o.hh*.22],
                 [1,.35,0],cs,sn,ox0,oz0,oy,cp,0,0,0);
+          }
+        }
+        if(zc<SOLID_REACH){ // ——田埂草边：四边不规则草簇，破除笔直土块轮廓——
+          const gc=CO.grass;
+          const tuft=(lx,lz,seed)=>{
+            for(let j=0;j<3;j++){
+              const ph=seed+j*2.3,ang=ph*.71;
+              const h=.52+.46*(.5+.5*Math.sin(ph*1.7)),lean=Math.cos(ang)*h*.38;
+              const gcol=j===1?[gc[0]*1.12,gc[1]*1.12,gc[2]*1.12]:gc;
+              tri([lx-.13,.16,lz],[lx+.13,.16,lz],
+                  [lx+lean,.16+h,lz+Math.sin(ang)*h*.30],
+                  [0,.4,1],cs,sn,ox0,oz0,oy,gcol,0,0,0);
+            }
+          };
+          const nx=Math.ceil(hw*2/2.6),nz=Math.ceil(hd*2/2.6);
+          for(const side of [-1,1])for(let i=0;i<nx;i++){
+            const lx=-hw+(i+.5)*hw*2/nx+.8*Math.sin(i*7.3+side*2.1+o.x*.1);
+            tuft(lx,side*(hd+.35),i+side*9+o.z*.07);
+          }
+          for(const side of [-1,1])for(let i=0;i<nz;i++){
+            const lz=-hd+(i+.5)*hd*2/nz+.6*Math.sin(i*5.1+side*1.7+o.z*.1);
+            tuft(side*(hw+.35),lz,i+side*17+o.x*.09);
           }
         }
       }else{ // ——篱笆：木/石立柱 + 两道横杆——
@@ -2726,6 +2767,21 @@ function drawBroadleaf(c,x,y,k,o){
       if(i===0)c.moveTo(px,py);else c.lineTo(px,py);
     }
     c.closePath();c.fill();
+    // 碎叶笔触：叶簇内叠小叶片，破除纯色气球感（图集与 2D 回退共用）
+    if(det){
+      for(let j=0;j<14;j++){
+        const a=j*2.399+lx*.13,rr=lr*(.18+.62*((j*7%11)/11));
+        const ex=lx+Math.cos(a)*rr,ey=ly+Math.sin(a)*rr*.80;
+        const sz=lr*(.26+.11*Math.sin(j*3.7+ly*.2));
+        c.fillStyle=j%3===0?'rgba(206,232,154,.66)':
+                    (j%3===1?'rgba(20,56,30,.58)':'rgba(128,182,96,.58)');
+        c.beginPath();
+        c.moveTo(ex-sz,ey-sz*.32);
+        c.quadraticCurveTo(ex,ey-sz*.78,ex+sz,ey-sz*.18);
+        c.quadraticCurveTo(ex+sz*.22,ey+sz*.52,ex-sz,ey-sz*.32);
+        c.fill();
+      }
+    }
   }
   if(det){
     c.fillStyle='rgba(214,236,162,.20)';c.beginPath();
@@ -2761,6 +2817,20 @@ function drawField(c,x,y,k,o){
         c.beginPath();c.moveTo(xx,yy);c.lineTo(xx,yy-hh*.16);c.stroke();
       }
     }
+  }
+  // 田埂草簇：沿两条斜边与近边打散硬直梯形轮廓（图集与 2D 回退共用）
+  const ng=Math.max(8,Math.round(w/3.5));
+  const gg=c.createLinearGradient(0,y,0,farY);
+  gg.addColorStop(0,'#6f9452');gg.addColorStop(1,'#4f7a3e');
+  c.strokeStyle=gg;c.lineWidth=Math.max(.7,w*.014);
+  for(const side of [-1,1])for(let i=0;i<ng;i++){
+    const t=(i+.5)/ng,px=x+side*(w-t*(w-far)),py=(y-1)+t*(farY-y+1);
+    const h=hh*(.18+.10*Math.sin(i*3.7+side*1.9));
+    c.beginPath();c.moveTo(px,py);c.lineTo(px+side*h*.35,py-h);c.stroke();
+  }
+  for(let i=0;i<ng;i++){
+    const px=x-w+(i+.5)/ng*w*2,h=hh*(.16+.08*Math.sin(i*4.1+x*.01));
+    c.beginPath();c.moveTo(px,y-1);c.lineTo(px+h*.20*Math.sin(i*2.3),y-1-h);c.stroke();
   }
 }
 function drawFence(c,x,y,k,o){

@@ -634,6 +634,8 @@ function skyAt(phase){
   return o;
 }
 const QS=new URLSearchParams(location.search),AUTO=QS.has('auto');
+// 拟真化调试：real=0 强制旧渲染（对照），real=1 强制拟真；默认按画质分档
+const REAL_OVERRIDE=QS.has('real')?(QS.get('real')==='1'):null;
 // ?wx=秒：冻结指定天气阶段用于截图/调试（0晴 110多云 160阵雨 210薄雾）
 if(QS.has('wx')){WX.t=parseFloat(QS.get('wx'))||0;const w=wxAt(WX.t);
   WX.cloud=w.cloud;WX.vis=w.vis;WX.rain=w.rain;WX.wind=w.wind;WX.sun=w.sun;WX.phase=w.label;WX.key=w.key;
@@ -682,6 +684,8 @@ const WANT_GL_SCENE=GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>=2&&!CAP.software&&!L
 const WANT_GL_TERR=!WANT_GL_SCENE&&(GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>0&&!CAP.software&&!LITE&&CAP.cores>=4));
 const WANT_GL_PLANE=GLMODE!=='0'&&CAP.webgl>0&&(GLMODE==='1'||!CAP.software);
 if(LITE)state.quality=.5;
+// 拟真总开关（动态）：标准/高清画质 + 非 LITE 才启用 3D 体块与地形材质，随菜单画质切换
+const realOn=()=>REAL_OVERRIDE===null?(!LITE&&state.quality>=1):REAL_OVERRIDE;
 let ACTIVE_GL_TERR=false,ACTIVE_GL_PLANE=false,ACTIVE_GL_SCENE=false,GL_REASON='';
 if(AUTO){
   if(QS.has('plane'))state.plane=clamp(parseInt(QS.get('plane'))||0,0,2);
@@ -1577,12 +1581,16 @@ in vec2 vUV;out vec4 fragColor;
 uniform sampler2D uH,uC;
 uniform vec2 uCam,uDir;
 uniform float uAlt,uFocal,uHorizon,uRW,uRH,uZFar,uSteps,uMaxH;
-uniform vec3 uFog,uSun,uTint;uniform float uVis;
+uniform vec3 uFog,uSun,uTint;uniform float uVis,uReal;
 const float GRID=1024.0,CELL=7.0;
 vec2 uvAt(vec2 w){return (w/CELL+0.5)/GRID;}
 float heightAt(vec2 w){vec4 t=texture(uH,uvAt(w));return (t.r*65280.0+t.g*255.0)/16.0;}
 vec3 colorAt(vec2 w){return texture(uC,uvAt(w)).rgb*255.0;}
 float waterAt(vec2 w){return texture(uH,uvAt(w)).b;}
+float h21(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float vnoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
+  return mix(mix(h21(i),h21(i+vec2(1.0,0.0)),f.x),mix(h21(i+vec2(0.0,1.0)),h21(i+vec2(1.0,1.0)),f.x),f.y);}
+float fbm2(vec2 p){float v=0.0,a=0.5;for(int i=0;i<4;i++){v+=a*vnoise(p);p*=2.03;a*=0.5;}return v;}
 void main(){
   float sx=vUV.x*uRW,py=(1.0-vUV.y)*uRH;
   float rx=(sx+0.5-uRW*0.5)/uFocal;
@@ -1610,19 +1618,48 @@ void main(){
     if(z>uZFar)break;
   }
   if(!hit){fragColor=vec4(0.0);gl_FragDepth=1.0;return;}
-  vec3 col=colorAt(hitW)*uTint;
   float f=clamp(hitZ/(2050.0*uVis),0.0,1.0);
   float ff=clamp(f*f*(3.0-2.0*f)*0.82*(2.0-uVis),0.0,0.97);
   float sp=pow(sunFacing,9.0)*78.0*(1.0-ff)*waterAt(hitW);
-  col+=vec3(sp,sp*0.94,sp*0.78);
-  col=mix(col,fog,ff);
-  // 近距世界坐标微纹理：草簇与土壤颗粒，远距离淡出避免噪声闪烁
-  float nf=1.0-smoothstep(70.0,420.0,hitZ);
-  if(nf>0.001){
+  vec3 col;
+  if(uReal>0.5){
+    // ——拟真材质：域扭曲打碎 9 档离散色块的硬边界，再叠多尺度地面细节——
     vec2 w=hitW;
-    float g1=sin(w.x*1.83+w.y*0.41)*sin(w.y*1.61-w.x*0.37);
-    float g2=fract(sin(dot(floor(w*1.7),vec2(12.9898,78.233)))*43758.5453);
-    col+=(g1*5.0+(g2-0.5)*6.0)*nf*(1.0-ff);
+    float warpA=fbm2(w*.031+17.0),warpB=fbm2(w*.031+93.0);
+    vec2 dw=w+vec2(warpA-.5,warpB-.5)*CELL*3.4;   // 边界弯曲 ±11m，田块不再是色带
+    col=colorAt(dw)*uTint;
+    // 多尺度反照率扰动：大斑驳 + 中草簇 + 细土壤颗粒
+    float macro=fbm2(w*.055)-.5,meso=fbm2(w*.46)-.5,micro=fbm2(w*1.9)-.5;
+    col*=1.0+macro*.30+meso*.17+micro*.09;
+    // 近距微法线：用高度场局部梯度构造法线扰动，产生真实的坡面明暗起伏
+    float nf=1.0-smoothstep(55.0,460.0,hitZ);
+    if(nf>0.001){
+      float e=CELL*1.4;
+      float hL=heightAt(w-vec2(e,0.0)),hR=heightAt(w+vec2(e,0.0));
+      float hD=heightAt(w-vec2(0.0,e)),hU=heightAt(w+vec2(0.0,e));
+      vec3 n=normalize(vec3(hL-hR,2.0*e*(1.0+macro*.5),hD-hU));
+      float lAmb=clamp(dot(n,normalize(vec3(.62,.78,.51))),0.0,1.0);
+      // 半球环境光：朝天取冷色天光，背阴取暖色地面反射
+      vec3 hemi=mix(vec3(.86,.83,.76),vec3(1.06,1.10,1.14),n.y*.5+.5);
+      col*=mix(vec3(1.0),hemi*(.72+.55*lAmb),nf*.82)*(1.0-ff*.5);
+    }
+    // 贴地雾：低海拔谷底积雾，随距离增厚，山尖露出
+    float groundFog=(1.0-smoothstep(30.0,165.0,heightAt(w)))*smoothstep(160.0,1250.0,hitZ)*.30;
+    ff=clamp(ff+groundFog*(1.0-.4*uVis),0.0,0.985);
+    col+=vec3(sp,sp*.94,sp*.78);
+    col=mix(col,fog,ff);
+  }else{
+    col=colorAt(hitW)*uTint;
+    col+=vec3(sp,sp*.94,sp*.78);
+    col=mix(col,fog,ff);
+    // 近距世界坐标微纹理：草簇与土壤颗粒，远距离淡出避免噪声闪烁
+    float nf=1.0-smoothstep(70.0,420.0,hitZ);
+    if(nf>0.001){
+      vec2 w=hitW;
+      float g1=sin(w.x*1.83+w.y*0.41)*sin(w.y*1.61-w.x*0.37);
+      float g2=fract(sin(dot(floor(w*1.7),vec2(12.9898,78.233)))*43758.5453);
+      col+=(g1*5.0+(g2-0.5)*6.0)*nf*(1.0-ff);
+    }
   }
   float dh=fract(sin(dot(vec2(sx,py),vec2(12.9898,78.233)))*43758.5453);
   col=clamp(col+(dh-0.5)*1.1,0.0,255.0)/255.0;
@@ -1656,10 +1693,44 @@ void main(){
   fragColor=vec4(col,a);
   gl_FragDepth=clamp(vZ/uZFar,0.0,1.0);
 }`;
-let scGL=null,scTerrProg=null,scSprProg=null,scFBO=null,scQuad=null,scSprBuf=null;
-let scTexH=null,scTexC=null,scAtlas=null,scAtlasMap={},scU={},scSU={};
-let scArr=null,scCap=0,scOK=false,scLowT=0,scMaxH=1000;
-let scStat={h:0,c:0,t:0,skip:0,spr:0};
+/* ===== 拟真 3D 体块：房屋/教堂/树用带法线的立体网格，近景替代平面 sprite。
+   顶点在 CPU 生成（含 rot 旋转与风摆），GPU 做投影 + 世界光照 + 雾 + 深度。 ===== */
+const SC_SOLID_VS=`#version 300 es
+in vec3 aPos;in vec3 aNorm;in vec3 aCol;   // (ox,y,oz)相对相机 + 世界法线 + 反照色0..1
+uniform vec2 uCamDir;uniform float uFocal,uHorizon,uRW,uRH,uZFar,uCamY;
+out vec3 vNorm;out vec3 vCol;out float vZ;
+void main(){
+  float ox=aPos.x,oz=aPos.z,sy=uCamDir.x,cyw=uCamDir.y;
+  float xc=ox*cyw-oz*sy,zc=max(ox*sy+oz*cyw,1.0);
+  float sx=uRW*.5+xc*uFocal/zc;
+  float py=uHorizon+(uCamY-aPos.y)*uFocal/zc;
+  gl_Position=vec4(sx/uRW*2.0-1.0,1.0-py/uRH*2.0,clamp(zc/uZFar,0.0,1.0)*2.0-1.0,1.0);
+  vNorm=aNorm;vCol=aCol;vZ=zc;
+}`;
+const SC_SOLID_FS=`#version 300 es
+precision highp float;
+in vec3 vNorm;in vec3 vCol;in float vZ;out vec4 fragColor;
+uniform vec3 uFog,uSun,uTint;uniform float uVis,uZFar;
+void main(){
+  vec3 n=normalize(vNorm);
+  vec3 L=normalize(vec3(.52,.74,.43));
+  float lam=max(0.0,dot(n,L));
+  // 半球环境光：以环境底光为主、方向光为辅，避免背阴面发黑
+  vec3 hemi=mix(vec3(.86,.84,.80),vec3(1.06,1.08,1.10),n.y*.5+.5);
+  vec3 col=vCol*255.0*uTint*hemi*(.78+.34*lam);
+  // 与地形同款前向散射雾，避免立体房屋像贴在山坡上
+  float sunFacing=clamp((vZ>0.0?1.0:0.0),0.0,1.0);
+  float f=clamp(vZ/(2050.0*uVis),0.0,1.0);
+  float ff=clamp(f*f*(3.0-2.0*f)*0.82*(2.0-uVis),0.0,0.97);
+  vec3 fog=mix(uFog,uSun,sunFacing*0.05);
+  col=mix(col,fog,ff);
+  fragColor=vec4(clamp(col,0.0,255.0)/255.0,1.0);
+  gl_FragDepth=clamp(vZ/uZFar,0.0,1.0);
+}`;
+let scGL=null,scTerrProg=null,scSprProg=null,scSolidProg=null,scFBO=null,scQuad=null,scSprBuf=null,scSolidBuf=null;
+let scTexH=null,scTexC=null,scAtlas=null,scAtlasMap={},scU={},scSU={},scSolidU={};
+let scArr=null,scCap=0,scSolidArr=null,scSolidCap=0,scOK=false,scLowT=0,scMaxH=1000;
+let scStat={h:0,c:0,t:0,skip:0,spr:0,solid:0};
 function glCompile(g,type,src){
   const s=g.createShader(type);g.shaderSource(s,src);g.compileShader(s);
   if(!g.getShaderParameter(s,g.COMPILE_STATUS))throw new Error(String(g.getShaderInfoLog(s)).slice(0,160));
@@ -1844,7 +1915,10 @@ function initSceneGL(){
     scSprProg=g.createProgram();g.attachShader(scSprProg,mk(g.VERTEX_SHADER,SC_SPR_VS));
     g.attachShader(scSprProg,mk(g.FRAGMENT_SHADER,SC_SPR_FS));g.linkProgram(scSprProg);
     if(!g.getProgramParameter(scSprProg,g.LINK_STATUS))throw new Error(String(g.getProgramInfoLog(scSprProg)).slice(0,160));
-    for(const k of ['uH','uC','uCam','uDir','uAlt','uFocal','uHorizon','uRW','uRH','uZFar','uSteps','uMaxH','uFog','uSun','uTint','uVis'])
+    scSolidProg=g.createProgram();g.attachShader(scSolidProg,mk(g.VERTEX_SHADER,SC_SOLID_VS));
+    g.attachShader(scSolidProg,mk(g.FRAGMENT_SHADER,SC_SOLID_FS));g.linkProgram(scSolidProg);
+    if(!g.getProgramParameter(scSolidProg,g.LINK_STATUS))throw new Error(String(g.getProgramInfoLog(scSolidProg)).slice(0,160));
+    for(const k of ['uH','uC','uCam','uDir','uAlt','uFocal','uHorizon','uRW','uRH','uZFar','uSteps','uMaxH','uFog','uSun','uTint','uVis','uReal'])
       scU[k]=g.getUniformLocation(scTerrProg,k);
     scSU.uRes=g.getUniformLocation(scSprProg,'uRes');
     scSU.uZFar=g.getUniformLocation(scSprProg,'uZFar');
@@ -1854,9 +1928,14 @@ function initSceneGL(){
     scSU.uTint=g.getUniformLocation(scSprProg,'uTint');
     scSU.uVis=g.getUniformLocation(scSprProg,'uVis');
     g.useProgram(scSprProg);g.uniform1f(scSU.uZFar,ZFAR);
+    for(const k of ['uCamDir','uFocal','uHorizon','uRW','uRH','uZFar','uCamY',
+                    'uFog','uSun','uTint','uVis'])
+      scSolidU[k]=g.getUniformLocation(scSolidProg,k);
+    g.useProgram(scSolidProg);g.uniform1f(scSolidU.uZFar,ZFAR);
     scQuad=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,scQuad);
     g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),g.STATIC_DRAW);
     scSprBuf=g.createBuffer();
+    scSolidBuf=g.createBuffer();
     // 高度/颜色纹理（复用世界数据）
     const N=GRID*GRID,hd=new Uint8Array(N*4),cd=new Uint8Array(N*4);let mx=0;
     for(let n=0;n<N;n++){
@@ -1891,6 +1970,7 @@ function renderSceneGL(){
   const g=scGL;if(!g||!scOK||!ACTIVE_GL_SCENE)return false;
   try{
     const horizon=RH*.5+Math.tan(state.pitch)*focalOff;
+    const sy=Math.sin(state.yaw),cyw=Math.cos(state.yaw);
     g.bindFramebuffer(g.FRAMEBUFFER,null);
     g.viewport(0,0,RW,RH);
     g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
@@ -1912,7 +1992,30 @@ function renderSceneGL(){
     g.uniform3f(scU.uSun,SK.sun[0],SK.sun[1],SK.sun[2]);
     g.uniform3f(scU.uTint,SK.tint[0],SK.tint[1],SK.tint[2]);
     g.uniform1f(scU.uVis,WX.vis);
+    // 拟真材质只在标准/高清画质启用；流畅档与 2D 回退保持旧渲染
+    g.uniform1f(scU.uReal,realOn()?1:0);
     g.drawArrays(g.TRIANGLE_STRIP,0,4);
+    // --- 近景拟真 3D 体块（房屋/教堂/树，带法线光照与深度）---
+    const solidN=buildSceneSolids(horizon,focalOff,state.y,sy,cyw);
+    if(solidN){
+      g.useProgram(scSolidProg);
+      g.bindBuffer(g.ARRAY_BUFFER,scSolidBuf);
+      g.bufferData(g.ARRAY_BUFFER,scSolidArr.subarray(0,solidN*9),g.DYNAMIC_DRAW);
+      const stride=9*4;
+      const pa=g.getAttribLocation(scSolidProg,'aPos'),na=g.getAttribLocation(scSolidProg,'aNorm'),
+            ca=g.getAttribLocation(scSolidProg,'aCol');
+      g.enableVertexAttribArray(pa);g.vertexAttribPointer(pa,3,g.FLOAT,false,stride,0);
+      g.enableVertexAttribArray(na);g.vertexAttribPointer(na,3,g.FLOAT,false,stride,12);
+      g.enableVertexAttribArray(ca);g.vertexAttribPointer(ca,3,g.FLOAT,false,stride,24);
+      g.uniform2f(scSolidU.uCamDir,sy,cyw);
+      g.uniform1f(scSolidU.uFocal,focalOff);g.uniform1f(scSolidU.uHorizon,horizon);
+      g.uniform1f(scSolidU.uRW,RW);g.uniform1f(scSolidU.uRH,RH);g.uniform1f(scSolidU.uCamY,state.y);
+      g.uniform3f(scSolidU.uFog,SK.fog[0],SK.fog[1],SK.fog[2]);
+      g.uniform3f(scSolidU.uSun,SK.sun[0],SK.sun[1],SK.sun[2]);
+      g.uniform3f(scSolidU.uTint,SK.tint[0],SK.tint[1],SK.tint[2]);
+      g.uniform1f(scSolidU.uVis,WX.vis);
+      g.drawArrays(g.TRIANGLES,0,solidN);
+    }
     // --- 地物 sprite（带深度，硬件遮挡）---
     const n=buildSceneSprites(horizon,focalOff,state.y,Math.sin(state.yaw),Math.cos(state.yaw));
     if(n){
@@ -1945,8 +2048,114 @@ function renderSceneGL(){
     return false;
   }
 }
+/* ---- 拟真 3D 体块网格生成 ----
+   仅近景启用：屋顶/墙面/树冠用带法线的三角面，随视角呈现真实侧面。
+   顶点格式 9 float：ox,y,oz | nx,ny,nz | r,g,b(0..1) */
+const SOLID_REACH=470;
+let _solidCol=null;
+function solidColors(){
+  if(_solidCol)return _solidCol;
+  const hx=s=>[parseInt(s.slice(1,3),16)/255,parseInt(s.slice(3,5),16)/255,parseInt(s.slice(5,7),16)/255];
+  _solidCol={wall:HOUSE_WALL.map(hx),roof:HOUSE_ROOF.map(hx),tree:TREE_COL.map(hx),
+    stone:hx('#c9c3b4'),steeple:hx('#8a4f40'),trunk:hx('#584634')};
+  return _solidCol;
+}
+function buildSceneSolids(horizon,F,cy,sy,cyw){
+  if(!realOn())return 0;
+  const cx=state.x,cz=state.z,CO=solidColors();
+  const bminX=Math.floor((cx-SOLID_REACH)/BUCKET),bmaxX=Math.ceil((cx+SOLID_REACH)/BUCKET);
+  const bminZ=Math.floor((cz-SOLID_REACH)/BUCKET),bmaxZ=Math.ceil((cz+SOLID_REACH)/BUCKET);
+  const need=60000*9;
+  if(!scSolidArr||scSolidCap<need){scSolidCap=need;scSolidArr=new Float32Array(need);}
+  const A=scSolidArr;let p=0,cnt=0;
+  const put=(lx,ly,lz,nx,ny,nz,col,cs,sn,ox0,oz0,oy,sway)=>{
+    if(p+9>A.length)return;
+    A[p++]=ox0+lx*cs+lz*sn+sway; A[p++]=oy+ly; A[p++]=oz0-lx*sn+lz*cs;
+    A[p++]=nx*cs+nz*sn; A[p++]=ny; A[p++]=-nx*sn+nz*cs;
+    A[p++]=col[0];A[p++]=col[1];A[p++]=col[2];
+  };
+  const tri=(a,b,c,n,cs,sn,ox0,oz0,oy,col,swA,swB,swC)=>{
+    put(a[0],a[1],a[2],n[0],n[1],n[2],col,cs,sn,ox0,oz0,oy,swA);
+    put(b[0],b[1],b[2],n[0],n[1],n[2],col,cs,sn,ox0,oz0,oy,swB);
+    put(c[0],c[1],c[2],n[0],n[1],n[2],col,cs,sn,ox0,oz0,oy,swC);
+    cnt++;
+  };
+  const quad=(a,b,c,d,n,cs,sn,ox0,oz0,oy,col,sw=()=>0)=>{
+    tri(a,b,c,n,cs,sn,ox0,oz0,oy,col,sw(...a),sw(...b),sw(...c));
+    tri(a,c,d,n,cs,sn,ox0,oz0,oy,col,sw(...a),sw(...c),sw(...d));
+  };
+  for(let bj=bminZ;bj<=bmaxZ;bj++)for(let bi=bminX;bi<=bmaxX;bi++){
+    const bucket=buckets[((bj%BN)+BN)%BN*BN+((bi%BN)+BN)%BN];if(!bucket)continue;
+    const bcx=(bi+.5)*BUCKET,bcz=(bj+.5)*BUCKET;
+    const bdx=wrapDelta(bcx-cx),bdz=wrapDelta(bcz-cz);
+    if(bdx*sy+bdz*cyw<-BUCKET*1.6||bdx*sy+bdz*cyw>SOLID_REACH+BUCKET)continue;
+    for(let k=0;k<bucket.length;k++){
+      const o=bucket[k],ox0=wrapDelta(o.x-cx),oz0=wrapDelta(o.z-cz);
+      const zc=ox0*sy+oz0*cyw;if(zc<5||zc>SOLID_REACH)continue;
+      const xc=ox0*cyw-oz0*sy;if(Math.abs(xc)>zc*1.25+50)continue;
+      const oy=o.y,ang=o.t===0?o.rot:(o.x*.7+o.z*.31),cs=Math.cos(ang),sn=Math.sin(ang);
+      if(o.t===0){ // ——房屋：四面墙 + 双坡屋顶 + 山墙 + 窗——
+        const hw=o.w*1.05,hd=o.w*.82,hh=o.hh,rh=o.rh,wall=CO.wall[o.c%3],roof=CO.roof[o.c%3];
+        quad([-hw,0,hd],[hw,0,hd],[hw,hh,hd],[-hw,hh,hd],[0,0,1],cs,sn,ox0,oz0,oy,wall);
+        quad([hw,0,-hd],[-hw,0,-hd],[-hw,hh,-hd],[hw,hh,-hd],[0,0,-1],cs,sn,ox0,oz0,oy,wall);
+        quad([hw,0,hd],[hw,0,-hd],[hw,hh,-hd],[hw,hh,hd],[1,0,0],cs,sn,ox0,oz0,oy,wall);
+        quad([-hw,0,-hd],[-hw,0,hd],[-hw,hh,hd],[-hw,hh,-hd],[-1,0,0],cs,sn,ox0,oz0,oy,wall);
+        const nR=[rh,hw,0],inv=1/Math.hypot(nR[0],nR[1],nR[2]);nR[0]*=inv;nR[1]*=inv;
+        quad([0,hh+rh,-hd],[hw,hh,-hd],[hw,hh,hd],[0,hh+rh,hd],nR,cs,sn,ox0,oz0,oy,roof);
+        const nL=[-rh,hw,0];nL[0]*=inv;nL[1]*=inv;
+        quad([-hw,hh,-hd],[0,hh+rh,-hd],[0,hh+rh,hd],[-hw,hh,hd],nL,cs,sn,ox0,oz0,oy,roof);
+        tri([hw,hh,hd],[-hw,hh,hd],[0,hh+rh,hd],[0,0,1],cs,sn,ox0,oz0,oy,wall,0,0,0);
+        tri([-hw,hh,-hd],[hw,hh,-hd],[0,hh+rh,-hd],[0,0,-1],cs,sn,ox0,oz0,oy,wall,0,0,0);
+        if(zc<190){ // 近景窗：墙面外凸 0.15m 的亮色小面片
+          const wz=hd+.15,wy=hh*.42,wh=hh*.20,ww=hw*.26;
+          for(const wx of [-hw*.48,hw*.30]){
+            quad([wx-ww,wy-wh,wz],[wx+ww,wy-wh,wz],[wx+ww,wy+wh,wz],[wx-ww,wy+wh,wz],
+                 [0,0,1],cs,sn,ox0,oz0,oy,CO.stone);
+          }
+        }
+      }else if(o.t===2){ // ——教堂：石砌塔身 + 四棱锥尖顶——
+        const hw=o.w*.82,hd=o.w*.72,hh=o.hh,rh=o.rh;
+        quad([-hw,0,hd],[hw,0,hd],[hw,hh,hd],[-hw,hh,hd],[0,0,1],cs,sn,ox0,oz0,oy,CO.stone);
+        quad([hw,0,-hd],[-hw,0,-hd],[-hw,hh,-hd],[hw,hh,-hd],[0,0,-1],cs,sn,ox0,oz0,oy,CO.stone);
+        quad([hw,0,hd],[hw,0,-hd],[hw,hh,-hd],[hw,hh,hd],[1,0,0],cs,sn,ox0,oz0,oy,CO.stone);
+        quad([-hw,0,-hd],[-hw,0,hd],[-hw,hh,hd],[-hw,hh,-hd],[-1,0,0],cs,sn,ox0,oz0,oy,CO.stone);
+        const apex=[0,hh+rh,0];
+        const faces=[[[-hw,hh,-hd],[hw,hh,-hd],apex,[0,rh,-hd]],
+                     [[hw,hh,hd],[-hw,hh,hd],apex,[0,rh,hd]],
+                     [[hw,hh,-hd],[hw,hh,hd],apex,[hd,rh,0]],
+                     [[-hw,hh,hd],[-hw,hh,-hd],apex,[-hd,rh,0]]];
+        for(const f of faces){const n=f[3],iv=1/Math.hypot(n[0],n[1],n[2]);
+          tri(f[0],f[1],f[2],[n[0]*iv,n[1]*iv,n[2]*iv],cs,sn,ox0,oz0,oy,CO.steeple,0,0,0);}
+      }else{ // ——树：树干 + 两层错落树冠，冠层随风摆——
+        const hh=o.hh,crown=CO.tree[o.c%3],tw=o.w*.13;
+        quad([-tw,0,tw],[tw,0,tw],[tw,hh*.46,tw],[-tw,hh*.46,tw],[0,0,1],cs,sn,ox0,oz0,oy,CO.trunk);
+        quad([tw,0,-tw],[-tw,0,-tw],[-tw,hh*.46,-tw],[tw,hh*.46,-tw],[0,0,-1],cs,sn,ox0,oz0,oy,CO.trunk);
+        const sway=(lx,ly,lz)=>WX.wind*Math.max(0,(ly-hh*.3)/hh)*3.4*
+          Math.sin(WX.t*1.35+o.x*.031+o.z*.017);
+        const layers=[[hh*.34,hh*.78,o.w*.95],[hh*.62,hh*1.10,o.w*.70]];
+        for(let li=0;li<layers.length;li++){
+          const [y0,y1,r]=layers[li],rot=li*.6,cc=Math.cos(rot),ss=Math.sin(rot);
+          const ring=(y,rad)=>{const v=[];for(let q=0;q<5;q++){const a=q/5*TAU;
+            const lx=Math.cos(a)*rad, lz=Math.sin(a)*rad*.85;
+            v.push([lx*cc-lz*ss,y,lx*ss+lz*cc]);}return v;};
+          const lo=ring(y0,r),hi=ring(y1,r*.42);
+          for(let q=0;q<5;q++){const q2=(q+1)%5;
+            const a=lo[q],b=lo[q2],c=hi[q2],d=hi[q];
+            const mx=(a[0]+b[0])*.5,mz=(a[2]+b[2])*.5,iv=1/(Math.hypot(mx,mz)||1);
+            const n=[mx*iv,.55,mz*iv];
+            quad(a,b,c,d,n,cs,sn,ox0,oz0,oy,crown,sway);
+          }
+        }
+      }
+      if(p>A.length-120)break;
+    }
+  }
+  scStat.solid=cnt;
+  return p/9;
+}
 // 复用 drawObjects 的剔除逻辑，产出 sprite quad 顶点（x,y,u,v,z,alpha）
 function buildSceneSprites(horizon,F,cy,sy,cyw){
+  const REAL_SOLID=realOn();
   const cx=state.x,cz=state.z,buildings=[],trees=[];
   const reach=1500,fwdX=sy,fwdZ=cyw;
   const bminX=Math.floor((cx-reach)/BUCKET),bmaxX=Math.ceil((cx+reach)/BUCKET);
@@ -1963,6 +2172,8 @@ function buildSceneSprites(horizon,F,cy,sy,cyw){
       const o=bucket[k],ox=wrapDelta(o.x-cx),oz=wrapDelta(o.z-cz);
       const zc=ox*fwdX+oz*fwdZ;if(zc<3||zc>reach)continue;
       const xc=ox*cyw-oz*sy;if(Math.abs(xc)>zc*1.25+40)continue;
+      // 拟真开启：近景交给 3D 体块，sprite 只画中远景，避免两套几何重叠
+      if(REAL_SOLID&&zc<SOLID_REACH)continue;
       (o.t===1?trees:buildings).push({o,zc,xc,ox,oz});
     }
   }

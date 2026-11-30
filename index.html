@@ -78,8 +78,13 @@ html,body{width:100%;height:100%;overflow:hidden;background:#08121d;font-family:
 .tbtn{width:48px;height:48px;border-radius:50%;border:1px solid rgba(160,225,220,.3);background:rgba(8,28,42,.5);color:#b9e9e0;font-size:11px;display:flex;align-items:center;justify-content:center;letter-spacing:.05em}
 
 /* ---------- 暂停 / 提示 ---------- */
-#pause{background:rgba(4,12,20,.72);backdrop-filter:blur(9px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;z-index:20}
-#pause h2{font-size:26px;font-weight:200;letter-spacing:.4em;text-indent:.4em}
+#pause,#result{background:rgba(4,12,20,.72);backdrop-filter:blur(9px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;z-index:20}
+#pause h2,#result h2{font-size:26px;font-weight:200;letter-spacing:.4em;text-indent:.4em}
+#result h2.good{color:#8ff0d2}#result h2.bad{color:#ffb98a}
+#resBody{width:min(460px,88vw);font-size:12px;line-height:1.9;color:#bcd8e4;margin:2px 0 10px}
+#resBody .row{display:flex;justify-content:space-between;border-bottom:1px solid rgba(140,190,210,.12);padding:2px 0}
+#resBody .row b{color:#e7fff6;font-family:ui-monospace,Consolas,monospace;font-weight:500}
+#resBody .grade{text-align:center;font-size:34px;font-weight:300;letter-spacing:.1em;margin:10px 0 4px;color:#ffe0a8}
 .pbtn{font-size:12px;letter-spacing:.18em;padding:11px 30px;border-radius:24px;border:1px solid rgba(130,220,205,.4);background:rgba(30,70,80,.3);color:#c9f5ea;cursor:pointer}
 .pbtn:hover{background:rgba(60,140,140,.35)}
 #toast{position:fixed;z-index:30;left:50%;top:16%;transform:translateX(-50%);font-size:12px;letter-spacing:.16em;color:#d8fff2;background:rgba(6,26,34,.72);border:1px solid rgba(110,225,200,.35);padding:9px 20px;border-radius:22px;pointer-events:none;opacity:0;transition:opacity .25s;white-space:nowrap}
@@ -142,6 +147,7 @@ body.touchui #rotateTip{display:block}
       <div class="opt"><div class="lbl">02 / 光照时段</div><div class="chips" id="timeChips"></div></div>
       <div class="opt"><div class="lbl">03 / 机身涂装</div><div class="chips" id="paintChips"></div></div>
       <div class="opt"><div class="lbl">04 / 渲染画质</div><div class="chips" id="qualChips"></div></div>
+      <div class="opt"><div class="lbl">05 / 飞行模式</div><div class="chips" id="modeChips"></div></div>
     </div>
     <div class="footer">
       <div class="keys">
@@ -177,6 +183,13 @@ body.touchui #rotateTip{display:block}
   <button class="pbtn" id="resumeBtn">继续飞行</button>
   <button class="pbtn" id="resetBtn">重置到起点</button>
   <button class="pbtn" id="menuBtn">返回选机</button>
+</div>
+
+<div id="result" class="layer hide">
+  <h2 id="resTitle">任务完成</h2>
+  <div id="resBody"></div>
+  <button class="pbtn" id="resRetryBtn">再飞一次</button>
+  <button class="pbtn" id="resMenuBtn">返回选机</button>
 </div>
 
 <div id="devPanel" class="layer hide">
@@ -445,6 +458,58 @@ function pickStart(villages){
   return best||START;
 }
 
+/* ---------------- P3 任务生成：4 检查点 + 返航着陆点 ----------------
+   复用已有 villages（村庄坐标）+ sampleH（离地高度）。门是离地 70~150m 的
+   水平圆盘：水平距 < 半径且高度落在门带内即判定穿越，方向不苛刻，便于触屏。 */
+function buildMission(villages){
+  const near=villages.map(v=>{
+    const dx=wrapDelta(v.x-START.x),dz=wrapDelta(v.z-START.z);
+    return {v,d:Math.hypot(dx,dz)};
+  }).filter(o=>o.d>520&&o.d<2300).sort((a,b)=>a.d-b.d);
+  const picked=[];
+  for(const o of near){
+    if(picked.length>=4)break;
+    if(picked.every(p=>Math.hypot(wrapDelta(o.v.x-p.x),wrapDelta(o.v.z-p.z))>700))picked.push(o.v);
+  }
+  while(picked.length<4&&near.length)picked.push(near[(picked.length*3)%near.length].v);
+  mission.gates=picked.map((v,i)=>({
+    x:v.x,z:v.z,y:sampleH(v.x,v.z)+72+i*24,r:118,band:66,done:false
+  }));
+  // 着陆点：最后一个检查点附近的村庄，取平缓地面
+  const L=picked[picked.length-1]||START;
+  mission.land={x:L.x,z:L.z,y:sampleH(L.x,L.z),r:170};
+  mission.cur=0;mission.score=0;mission.elapsed=0;mission.grade='';mission.parts=[];
+  mission.phase='gate';mission.on=false;
+}
+function startMission(){
+  mission.on=true;mission.phase='gate';mission.cur=0;mission.score=0;
+  mission.elapsed=0;mission.grade='';mission.parts=[];
+  mission.gates.forEach(g=>g.done=false);
+  mission.skyPhase=SKY_ORDER.indexOf(state.time)<0?1:SKY_ORDER.indexOf(state.time);
+  mission.wind=0;mission.haze=0;
+  SK=skyAt(mission.skyPhase);
+  toast('任务开始 · 穿越 4 道检查点后返航着陆');
+}
+function endMission(ok){
+  mission.on=false;mission.phase='done';
+  const secs=Math.round(mission.elapsed);
+  // 分值上界：4 门 × 120 + 着陆 100 = 580；阈值据此设定
+  mission.grade=ok?(mission.score>=520?'S':mission.score>=420?'A':mission.score>=300?'B':'C'):'—';
+  const g=mission.grade;
+  const rows=[
+    ['检查点',mission.parts.filter(p=>p.startsWith('CP')).length+' / '+mission.gates.length],
+    ['穿越得分',mission.parts.filter(p=>p.startsWith('CP')).reduce((a,b)=>a+(parseInt(b.split(':')[1])||0),0)],
+    ['着陆得分',mission.parts.find(p=>p.startsWith('着陆'))||'未着陆'],
+    ['用时',Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0')],
+    ['评级',ok?g:'未完成']
+  ];
+  $('#resTitle').textContent=ok?'任 务 完 成':'任 务 中 止';
+  $('#resTitle').className=ok?'good':'bad';
+  $('#resBody').innerHTML=(ok?`<div class="grade">${g}</div>`:'')+rows.map(r=>`<div class="row"><span>${r[0]}</span><b>${r[1]}</b></div>`).join('');
+  state.mode='result';$('#result').classList.remove('hide');
+  AudioSys.beep(ok?990:180,.28,.12);
+}
+
 /* ---------------- 云纹理 ---------------- */
 let cloudTex=null,cloudWarm=null;
 function cloudFbm(x,y){
@@ -498,11 +563,30 @@ const SKIES={
   noon:{top:[20,84,166],mid:[84,156,220],low:[172,212,238],hor:[224,238,246],fog:[194,215,232],sun:[255,252,236],tint:[1,1,1],sunY:-.315,sunSize:.040},
   dusk:{top:[22,34,84],mid:[112,94,152],low:[234,142,108],hor:[255,192,136],fog:[208,174,164],sun:[255,192,126],tint:[1.09,.95,.88],sunY:-.125,sunSize:.070}
 };
-const state={mode:'menu',plane:0,paint:0,time:'noon',quality:1,view:'chase',sound:true,
+const state={mode:'menu',flightMode:'free',plane:0,paint:0,time:'noon',quality:1,view:'chase',sound:true,
   x:0,z:0,y:280,yaw:.55,pitch:0,roll:0,throttle:.62,speed:64,vy:0,stall:false,nearGround:false,
   gear:0,flap:0,aoa:0,gforce:1,fpa:0,slip:0,turb:0,vySmooth:0,
   autoT:0,timeAcc:0,frames:0,fps:60,crashed:false};
 let SK=SKIES.noon;
+/* ---------------- P3 任务状态 ----------------
+   gates: 4 道检查点（世界坐标 + 离地高度），依次穿越；随后返航 land 着陆评分。
+   phase: gate(穿越中) / landing(返航着陆) / done(结算) */
+const mission={on:false,phase:'gate',gates:[],cur:0,land:null,score:0,
+  wind:0,haze:0,skyPhase:1,elapsed:0,grade:'',parts:[],t0:0};
+const SKY_ORDER=['dawn','noon','dusk'];
+function skyAt(phase){
+  const n=SKY_ORDER.length,p=((phase%n)+n)%n,i=Math.floor(p),f=p-i;
+  const a=SKIES[SKY_ORDER[i]],b=SKIES[SKY_ORDER[(i+1)%n]];
+  const o={};
+  for(const k in a){
+    if(Array.isArray(a[k]))o[k]=a[k].map((v,j)=>lerp(v,b[k][j],f));
+    else o[k]=lerp(a[k],b[k],f);
+  }
+  // 天气：周期性霾化雾色，轻微能见度起伏（不改 shader 结构）
+  const hz=1-mission.haze*.10;
+  o.fog=o.fog.map(v=>v*hz);
+  return o;
+}
 const QS=new URLSearchParams(location.search),AUTO=QS.has('auto');
 const diag=document.createElement('div');diag.id='diag';diag.style.display='none';document.body.appendChild(diag);
 let errLog='';
@@ -1311,12 +1395,56 @@ function update(dt){
   state.turb=Math.sin(t*3.1)*(.004+(state.nearGround?.010:0)+Math.abs(state.gforce-1)*.008);
   if(agl<9){
     state.y=g+9;
-    if(state.vy<-7){state.crashed=true;AudioSys.beep(180,.3,.12);resetFlight();toast('触地 · 已自动复位');}
+    if(state.vy<-7){
+      state.crashed=true;AudioSys.beep(180,.3,.12);
+      if(mission.on){endMission(false);mission.gates.forEach(g=>g.done=false);}
+      resetFlight();toast('触地 · 已自动复位');
+    }
   }
   $('#warn').style.opacity=(state.nearGround||state.stall)?'1':'0';
   $('#warn').textContent=state.stall?'失　速　·　STALL':'拉　起　·　PULL UP';
   state.timeAcc+=dt;
   if((state.stall||state.nearGround)&&state.timeAcc>.62){state.timeAcc=0;AudioSys.beep(state.stall?660:880,.10,.055);}
+  // ---- P3 任务：昼夜推进 / 阵风 / 检查点 / 着陆评分
+  if(mission.on){
+    mission.elapsed+=dt;
+    mission.skyPhase+=dt/95;                       // 约 4.75 分钟走过一轮晨午昏
+    mission.wind=Math.sin(mission.elapsed*.37)*.55+Math.sin(mission.elapsed*.13)*.45;
+    mission.haze=.5+.5*Math.sin(mission.elapsed*.21);
+    SK=skyAt(mission.skyPhase);
+    state.yaw+=mission.wind*.00012*dt;             // 阵风轻微偏航，可修正
+    // 检查点：水平进入半径且高度落在门带
+    if(mission.phase==='gate'&&mission.cur<mission.gates.length){
+      const g=mission.gates[mission.cur];
+      const dh=Math.hypot(wrapDelta(state.x-g.x),wrapDelta(state.z-g.z));
+      if(dh<g.r&&Math.abs(state.y-g.y)<g.band){
+        g.done=true;
+        const prec=Math.round(clamp(1-dh/g.r,0,1)*80+clamp(1-Math.abs(state.y-g.y)/g.band,0,1)*40);
+        mission.score+=prec;mission.parts.push(`CP${mission.cur+1}:${prec}`);mission.cur++;
+        AudioSys.beep(760+mission.cur*90,.13,.07);
+        if(mission.cur>=mission.gates.length){
+          mission.phase='landing';toast('全部检查点通过 · 返航着陆');AudioSys.beep(1040,.24,.10);
+        }else toast(`检查点 ${mission.cur}/4 · +${prec} 分`);
+      }
+    }
+    // 着陆：进入着陆点半径、接地、起落架放下、下降率温和、速度受控
+    if(mission.phase==='landing'&&!state.crashed){
+      const L=mission.land;
+      const dh=Math.hypot(wrapDelta(state.x-L.x),wrapDelta(state.z-L.z));
+      if(dh<L.r&&agl<9){
+        const pMin=p.min;
+        const safe=state.gear===1&&state.vy>-3.4&&state.speed<pMin*1.55&&Math.abs(state.roll)<.22;
+        let lscore=0;
+        if(safe){
+          lscore=Math.round(clamp(1-Math.abs(state.vy)/3.4,0,1)*60+clamp(1-dh/L.r,0,1)*40);
+          mission.score+=lscore;mission.parts.push(`着陆+${lscore}`);
+          endMission(true);
+        }else if(state.vy<-7||state.speed>=pMin*1.9){
+          endMission(false);
+        }
+      }
+    }
+  }
   AudioSys.update(p,state.speed,state.throttle);
 }
 
@@ -2238,6 +2366,64 @@ function drawSky(c){
 
 /* ---------------- HUD ---------------- */
 let minimap=null,mmCtx=null,mmT=0;
+/* 任务 HUD：门环投影 + 方向指示 + 计分。门用世界→屏幕投影绘制，
+   并绕屏幕中心施加 -roll，使标记随地平线一起滚转，贴合场景。 */
+function drawMissionHUD(c){
+  const u=HU,C='rgba(126,240,208,.9)',AM='rgba(255,196,107,.92)';
+  const proj=(wx,wz,wy)=>{
+    const dx=wrapDelta(wx-state.x),dz=wrapDelta(wz-state.z);
+    const f=dx*Math.sin(state.yaw)+dz*Math.cos(state.yaw);
+    if(f<=6)return null;
+    const r=dx*Math.cos(state.yaw)-dz*Math.sin(state.yaw);
+    let x=W/2+r/f*focalMain, y=H/2+skyHorizon-(wy-state.y)/f*focalMain;
+    const ca=Math.cos(-state.roll),sa=Math.sin(-state.roll),ox=x-W/2,oy=y-H/2;
+    return {x:W/2+ox*ca-oy*sa,y:H/2+ox*sa+oy*ca,f};
+  };
+  // 当前目标门环
+  const targets=mission.phase==='gate'?[mission.gates[mission.cur]]:[mission.land];
+  for(const g of targets){
+    if(!g)continue;
+    const q=proj(g.x,g.z,g.y);if(!q)continue;
+    const rad=clamp((g.r||100)/q.f*focalMain,9*u,Math.min(W,H)*.42);
+    c.save();c.strokeStyle=AM;c.lineWidth=2.4*u;
+    c.setLineDash([10*u,7*u]);c.beginPath();
+    c.ellipse(q.x,q.y,rad,rad*.30,0,0,TAU);c.stroke();
+    c.setLineDash([]);c.lineWidth=1.2*u;
+    c.beginPath();c.moveTo(q.x-rad*.16,q.y);c.lineTo(q.x+rad*.16,q.y);
+    c.moveTo(q.x,q.y-rad*.16);c.lineTo(q.x,q.y+rad*.16);c.stroke();
+    c.restore();
+  }
+  // 已通过门：淡青短横
+  if(mission.phase==='gate')for(let i=0;i<mission.cur;i++){
+    const g=mission.gates[i],q=proj(g.x,g.z,g.y);if(!q)continue;
+    c.fillStyle='rgba(126,240,208,.35)';c.fillRect(q.x-9*u,q.y-1*u,18*u,2*u);
+  }
+  // 顶部方向箭头：目标相对方位
+  const tgt=mission.phase==='gate'?mission.gates[mission.cur]:mission.land;
+  if(tgt){
+    const dx=wrapDelta(tgt.x-state.x),dz=wrapDelta(tgt.z-state.z);
+    const bear=Math.atan2(dx,dz),delta=bear-state.yaw;
+    const ax=W/2+clamp(Math.tan(delta)*focalMain*.19,-W*.30,W*.30),ay=78*u;
+    c.save();c.fillStyle=AM;c.beginPath();
+    c.moveTo(ax,ay-8*u);c.lineTo(ax-6*u,ay+3*u);c.lineTo(ax+6*u,ay+3*u);c.closePath();c.fill();
+    c.fillStyle='rgba(255,214,150,.85)';c.font=`${Math.round(9*u)}px "Consolas",monospace`;
+    c.textAlign='center';
+    const dh=tgt.y-state.y;
+    c.fillText(Math.round(Math.hypot(dx,dz))+'m '+(dh>15?'↑'+Math.round(dh):dh<-15?'↓'+Math.round(-dh):'↔'),ax,ay+16*u);c.restore();
+  }
+  // 任务面板：放在左侧空速带下方、油门条上方的空档，避开底部机型状态行
+  const px=30*u,py=H*.5+150*u;
+  c.save();c.fillStyle='rgba(4,20,28,.52)';c.fillRect(px-8*u,py-16*u,214*u,60*u);
+  c.strokeStyle='rgba(126,240,208,.28)';c.lineWidth=1*u;c.strokeRect(px-8*u,py-16*u,214*u,60*u);
+  c.fillStyle=AM;c.font=`${Math.round(10*u)}px "Consolas",monospace`;c.textAlign='left';
+  const head=mission.phase==='gate'?`任务 · 检查点 ${Math.min(mission.cur+1,4)}/4`:'任务 · 返航着陆';
+  c.fillText(head,px,py);
+  c.fillStyle=C;c.font=`${Math.round(9*u)}px "Consolas",monospace`;
+  c.fillText(`得分 ${mission.score}   阵风 ${mission.wind>=0?'+':''}${mission.wind.toFixed(2)}`,px,py+15*u);
+  c.fillStyle=mission.phase==='landing'?'rgba(255,196,107,.9)':'rgba(160,225,215,.7)';
+  const hint=mission.phase==='gate'?'穿过前方光环 · 注意高度':(state.gear?'已放起落架 · 减速至 '+Math.round(PLANES[state.plane].min*5.4)+' km/h':'放下起落架 [G] · 平稳接地');
+  c.fillText(hint,px,py+30*u);c.restore();
+}
 function drawHUD(c,dt){
   const p=PLANES[state.plane],u=HU;
   c.save();
@@ -2351,6 +2537,8 @@ function drawHUD(c,dt){
 
   // 小地图
   drawMiniMap(c,dt);
+  // 任务 HUD（仅任务模式、飞行中）
+  if(mission.on&&state.mode==='fly')drawMissionHUD(c);
   c.restore();
 }
 function drawTape(c,x,y,label,val,max,side,col){
@@ -2424,6 +2612,20 @@ function drawMiniMap(c,dt){
     const lz=dx*Math.sin(state.yaw)+dz*Math.cos(state.yaw);
     const px=mx+lx/1150*R,py=my-lz/1150*R;
     if(Math.hypot(px-mx,py-my)<R)c.fillRect(px-1*u,py-1*u,2*u,2*u);
+  }
+  // 任务门 / 着陆点
+  if(mission.on){
+    const marks=mission.gates.map((g,i)=>({x:g.x,z:g.z,c:g.done?'rgba(126,240,208,.45)':'rgba(255,196,107,.95)',lab:String(i+1),r:3*u}));
+    marks.push({x:mission.land.x,z:mission.land.z,c:'rgba(255,240,190,.95)',lab:'H',r:4*u});
+    for(const mk of marks){
+      const dx=wrapDelta(mk.x-state.x),dz=wrapDelta(mk.z-state.z);
+      const px=mx+(dx*Math.cos(state.yaw)-dz*Math.sin(state.yaw))/1150*R;
+      const py=my-(dx*Math.sin(state.yaw)+dz*Math.cos(state.yaw))/1150*R;
+      if(Math.hypot(px-mx,py-my)>R-2)continue;
+      c.fillStyle=mk.c;c.beginPath();c.arc(px,py,mk.r,0,TAU);c.fill();
+      c.fillStyle='#0a1a22';c.font=`bold ${Math.round(6*u)}px sans-serif`;c.textAlign='center';
+      c.fillText(mk.lab,px,py+2*u);
+    }
   }
   c.strokeStyle='rgba(126,240,208,.4)';c.lineWidth=1*u;
   c.beginPath();c.arc(mx,my,R,0,TAU);c.stroke();
@@ -2641,6 +2843,8 @@ function buildMenu(){
   mkChips($('#paintChips'),PAINTS,state.paint,i=>{state.paint=i;buildMenu();},o=>`<i style="background:${o.c}"></i>${o.n}`);
   const quals=['流畅','标准','高清'],qVals=[.72,1,1.3];
   mkChips($('#qualChips'),quals,qVals.indexOf(state.quality),i=>{state.quality=qVals[i];resize();});
+  const modes=['自由飞行','任务挑战'];
+  mkChips($('#modeChips'),modes,state.flightMode==='mission'?1:0,i=>{state.flightMode=i?'mission':'free';});
 }
 function enableTouchUI(){
   // 只要设备具备触摸能力就启用触摸层。旧逻辑用 (pointer:fine) 否决，
@@ -2653,15 +2857,25 @@ function enableTouchUI(){
 }
 $('#startBtn').onclick=()=>{
   AudioSys.init();AudioSys.resume();
-  $('#menu').classList.add('hide');
+  $('#menu').classList.add('hide');$('#result').classList.add('hide');
   enableTouchUI();
-  state.mode='fly';resetFlight();toast('操纵杆已就绪 · 祝你飞行愉快');
+  state.mode='fly';resetFlight();
+  if(state.flightMode==='mission'){startMission();}
+  else{mission.on=false;SK=SKIES[state.time];toast('操纵杆已就绪 · 祝你飞行愉快');}
 };
 $('#resumeBtn').onclick=()=>togglePause();
 $('#resetBtn').onclick=()=>{resetFlight();togglePause();toast('已重置到起点');};
 $('#menuBtn').onclick=()=>{
   $('#pause').classList.add('hide');$('#touch').classList.add('hide');
   $('#menu').classList.remove('hide');state.mode='menu';buildMenu();
+};
+$('#resRetryBtn').onclick=()=>{
+  $('#result').classList.add('hide');state.mode='fly';resetFlight();startMission();
+};
+$('#resMenuBtn').onclick=()=>{
+  $('#result').classList.add('hide');$('#touch').classList.add('hide');
+  $('#menu').classList.remove('hide');state.mode='menu';mission.on=false;
+  SK=SKIES[state.time];buildMenu();
 };
 
 /* ---------------- 启动 ---------------- */
@@ -2672,6 +2886,7 @@ async function boot(){
   await new Promise(r=>setTimeout(r,60));
   const villages=await buildWorld(prog);
   START=pickStart(villages);
+  buildMission(villages);
   prog('正在生成云层…',.94);
   await new Promise(r=>setTimeout(r,20));
   buildClouds();
@@ -2685,6 +2900,7 @@ async function boot(){
   state.x=START.x;state.z=START.z;state.y=sampleH(START.x,START.z)+285;state.yaw=START.yaw;
   if(AUTO){
     state.mode='fly';resetFlight();
+    if(QS.has('mission')){state.flightMode='mission';startMission();}
     enableTouchUI();
     if(QS.has('alt'))state.y=sampleH(state.x,state.z)+parseFloat(QS.get('alt'));
     if(QS.has('yaw'))state.yaw=parseFloat(QS.get('yaw'));

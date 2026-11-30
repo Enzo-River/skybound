@@ -511,7 +511,7 @@ function endMission(ok){
 }
 
 /* ---------------- 云纹理 ---------------- */
-let cloudTex=null,cloudWarm=null;
+let cloudTex=null,cloudWarm=null,cloudDark=null;
 function cloudFbm(x,y){
   let s=0,amp=.5,n=0,f=256;
   for(let k=0;k<5;k++){s+=amp*pnoise(x/f,y/f*1.35,1024/f,1900+k*53);n+=amp;amp*=.5;f*=.5;}
@@ -538,6 +538,16 @@ function buildClouds(){
   wg.addColorStop(1,'rgba(255,232,202,1)');
   wc.fillStyle=wg;wc.fillRect(0,0,cw,ch);
   cloudWarm=w;
+  // 阴雨云：同形状用冷灰染色，避免 source-atop 把整条天空带染灰
+  const d=document.createElement('canvas');d.width=cw;d.height=ch;
+  const dc=d.getContext('2d');dc.drawImage(c,0,0);
+  dc.globalCompositeOperation='source-in';
+  const dg=dc.createLinearGradient(0,0,0,ch);
+  dg.addColorStop(0,'rgba(108,118,128,1)');
+  dg.addColorStop(.6,'rgba(84,94,104,1)');
+  dg.addColorStop(1,'rgba(62,70,80,1)');
+  dc.fillStyle=dg;dc.fillRect(0,0,cw,ch);
+  cloudDark=d;
 }
 
 /* ---------------- 机型 / 时段 / 涂装 ---------------- */
@@ -573,6 +583,35 @@ let SK=SKIES.noon;
    phase: gate(穿越中) / landing(返航着陆) / done(结算) */
 const mission={on:false,phase:'gate',gates:[],cur:0,land:null,score:0,
   wind:0,haze:0,skyPhase:1,elapsed:0,grade:'',parts:[],t0:0};
+/* ---------------- 动态天气（全模式） ----------------
+   晴→少云→多云→阵雨→薄雾→晴 循环，约 4.4 分钟一轮。
+   cloud 云量 / vis 能见度 / rain 降水 / wind 风 / sun 光照强度：
+   天空、地形雾、地物 sprite 共用同一组参数，避免天气割裂。 */
+const WX={t:0,phase:'晴',key:'clear',cloud:.28,vis:1,rain:0,wind:.08,sun:1};
+const WX_KEYS=[
+  {at:0,  key:'clear', label:'晴',   cloud:.28,vis:1.00,rain:0,   wind:.08,sun:1},
+  {at:55, key:'few',   label:'少云', cloud:.52,vis:.96, rain:0,   wind:.34,sun:.94},
+  {at:110,key:'cloudy',label:'多云', cloud:.80,vis:.84, rain:.05, wind:-.24,sun:.72},
+  {at:160,key:'rain',  label:'阵雨', cloud:.98,vis:.62, rain:.92, wind:.62,sun:.42},
+  {at:210,key:'fog',   label:'薄雾', cloud:.64,vis:.52, rain:.04, wind:-.12,sun:.56},
+  {at:265,key:'clear', label:'晴',   cloud:.28,vis:1.00,rain:0,   wind:.08,sun:1}
+];
+function wxAt(t){
+  const cyc=WX_KEYS[WX_KEYS.length-1].at,p=((t%cyc)+cyc)%cyc;
+  let i=0;while(i<WX_KEYS.length-2&&WX_KEYS[i+1].at<=p)i++;
+  const a=WX_KEYS[i],b=WX_KEYS[i+1];
+  let f=clamp((p-a.at)/(b.at-a.at),0,1);f=f*f*(3-2*f); // smoothstep 平滑过渡，不突变
+  return {label:f<.5?a.label:b.label,key:f<.5?a.key:b.key,
+    cloud:lerp(a.cloud,b.cloud,f),vis:lerp(a.vis,b.vis,f),rain:lerp(a.rain,b.rain,f),
+    wind:lerp(a.wind,b.wind,f),sun:lerp(a.sun,b.sun,f)};
+}
+function stepWeather(dt){
+  WX.t+=dt;
+  const w=wxAt(WX.t);
+  WX.cloud=w.cloud;WX.vis=w.vis;WX.rain=w.rain;WX.wind=w.wind;WX.sun=w.sun;
+  WX.phase=w.label;WX.key=w.key;
+  SK=skyAt(mission.skyPhase);
+}
 const SKY_ORDER=['dawn','noon','dusk'];
 function skyAt(phase){
   const n=SKY_ORDER.length,p=((phase%n)+n)%n,i=Math.floor(p),f=p-i;
@@ -582,12 +621,23 @@ function skyAt(phase){
     if(Array.isArray(a[k]))o[k]=a[k].map((v,j)=>lerp(v,b[k][j],f));
     else o[k]=lerp(a[k],b[k],f);
   }
-  // 天气：周期性霾化雾色，轻微能见度起伏（不改 shader 结构）
-  const hz=1-mission.haze*.10;
-  o.fog=o.fog.map(v=>v*hz);
+  // 天气：阴雨时天空向灰白靠拢（去饱和），雾色随能见度提亮/压暗，整体光照随 sun 减弱
+  const gray=(1-WX.sun)*.62;
+  for(const k of ['top','mid','low','hor']){
+    const lum=o[k][0]*.30+o[k][1]*.59+o[k][2]*.11;
+    o[k]=o[k].map(v=>lerp(v,lum,gray));
+  }
+  const fl=(o.fog[0]+o.fog[1]+o.fog[2])/3;
+  o.fog=o.fog.map(v=>lerp(v,fl,(1-WX.vis)*.55)).map(v=>v*(1-WX.rain*.14));
+  o.tint=o.tint.map(v=>v*(1-WX.rain*.10)*(1-(1-WX.sun)*.07));
+  o.tint[2]=Math.min(1.14,o.tint[2]*(1+(1-WX.sun)*.06)); // 阴天偏冷
   return o;
 }
 const QS=new URLSearchParams(location.search),AUTO=QS.has('auto');
+// ?wx=秒：冻结指定天气阶段用于截图/调试（0晴 110多云 160阵雨 210薄雾）
+if(QS.has('wx')){WX.t=parseFloat(QS.get('wx'))||0;const w=wxAt(WX.t);
+  WX.cloud=w.cloud;WX.vis=w.vis;WX.rain=w.rain;WX.wind=w.wind;WX.sun=w.sun;WX.phase=w.label;WX.key=w.key;
+  SK=skyAt(mission.skyPhase);}
 const diag=document.createElement('div');diag.id='diag';diag.style.display='none';document.body.appendChild(diag);
 let errLog='';
 addEventListener('error',e=>{errLog+='ERROR: '+e.message+' @'+e.lineno+'\n';});
@@ -1350,10 +1400,12 @@ function update(dt){
     state.x+=Math.sin(state.yaw)*52*dt;state.z+=Math.cos(state.yaw)*52*dt;
     state.y=lerp(state.y,sampleH(state.x,state.z)+285,dt*.7);
     state.speed=52;state.throttle=.55;
+    stepWeather(dt);
     AudioSys.update(PLANES[state.plane],52,.55);
     return;
   }
   if(state.mode!=='fly')return;
+  stepWeather(dt);
   const p=PLANES[state.plane],t=performance.now()*.001;
   state.throttle=clamp(state.throttle+input.thrDelta*dt*.42,0,1);
   $('#thr .fill').style.height=(state.throttle*100)+'%';$('#thr .val').textContent=Math.round(state.throttle*100)+'%';
@@ -1409,10 +1461,9 @@ function update(dt){
   if(mission.on){
     mission.elapsed+=dt;
     mission.skyPhase+=dt/95;                       // 约 4.75 分钟走过一轮晨午昏
-    mission.wind=Math.sin(mission.elapsed*.37)*.55+Math.sin(mission.elapsed*.13)*.45;
-    mission.haze=.5+.5*Math.sin(mission.elapsed*.21);
+    mission.wind=WX.wind;mission.haze=1-WX.vis;     // 任务面板沿用旧字段，数据源改为 WX
     SK=skyAt(mission.skyPhase);
-    state.yaw+=mission.wind*.00012*dt;             // 阵风轻微偏航，可修正
+    state.yaw+=WX.wind*.00016*dt+state.turb*.4;    // 阵风偏航随天气风力，可修正
     // 检查点：水平进入半径且高度落在门带
     if(mission.phase==='gate'&&mission.cur<mission.gates.length){
       const g=mission.gates[mission.cur];
@@ -1467,7 +1518,7 @@ varying vec2 vUV;
 uniform sampler2D uH,uC;
 uniform vec2 uCam,uDir;
 uniform float uAlt,uFocal,uHorizon,uRW,uRH,uZFar,uSteps,uMaxH;
-uniform vec3 uFog,uSun,uTint;
+uniform vec3 uFog,uSun,uTint;uniform float uVis;
 const float GRID=1024.0, CELL=7.0;
 vec2 uvAt(vec2 w){return (w/CELL+0.5)/GRID;}
 float heightAt(vec2 w){vec4 t=texture2D(uH,uvAt(w));return (t.r*65280.0+t.g*255.0)/16.0;}
@@ -1504,8 +1555,8 @@ void main(){
   }
   if(!hit){gl_FragColor=vec4(0.0);return;}
   vec3 col=colorAt(hitW)*uTint;
-  float f=clamp(hitZ/2050.0,0.0,1.0);
-  float ff=f*f*(3.0-2.0*f)*0.82;
+  float f=clamp(hitZ/(2050.0*uVis),0.0,1.0);
+  float ff=clamp(f*f*(3.0-2.0*f)*0.82*(2.0-uVis),0.0,0.97);
   float sp=pow(sunFacing,9.0)*78.0*(1.0-ff)*waterAt(hitW);
   col+=vec3(sp,sp*0.94,sp*0.78);
   col=mix(col,fog,ff);
@@ -1526,7 +1577,7 @@ in vec2 vUV;out vec4 fragColor;
 uniform sampler2D uH,uC;
 uniform vec2 uCam,uDir;
 uniform float uAlt,uFocal,uHorizon,uRW,uRH,uZFar,uSteps,uMaxH;
-uniform vec3 uFog,uSun,uTint;
+uniform vec3 uFog,uSun,uTint;uniform float uVis;
 const float GRID=1024.0,CELL=7.0;
 vec2 uvAt(vec2 w){return (w/CELL+0.5)/GRID;}
 float heightAt(vec2 w){vec4 t=texture(uH,uvAt(w));return (t.r*65280.0+t.g*255.0)/16.0;}
@@ -1560,8 +1611,8 @@ void main(){
   }
   if(!hit){fragColor=vec4(0.0);gl_FragDepth=1.0;return;}
   vec3 col=colorAt(hitW)*uTint;
-  float f=clamp(hitZ/2050.0,0.0,1.0);
-  float ff=f*f*(3.0-2.0*f)*0.82;
+  float f=clamp(hitZ/(2050.0*uVis),0.0,1.0);
+  float ff=clamp(f*f*(3.0-2.0*f)*0.82*(2.0-uVis),0.0,0.97);
   float sp=pow(sunFacing,9.0)*78.0*(1.0-ff)*waterAt(hitW);
   col+=vec3(sp,sp*0.94,sp*0.78);
   col=mix(col,fog,ff);
@@ -1591,11 +1642,11 @@ const SC_SPR_FS=`#version 300 es
 precision highp float;
 in vec2 vUV;in float vAlpha;in float vZ;in float vSunF;out vec4 fragColor;
 uniform sampler2D uAtlas;uniform float uZFar;
-uniform vec3 uFog,uSun,uTint;
+uniform vec3 uFog,uSun,uTint;uniform float uVis;
 void main(){
   vec4 t=texture(uAtlas,vUV);
-  float f=clamp(vZ/2050.0,0.0,1.0);
-  float ff=f*f*(3.0-2.0*f)*0.82;
+  float f=clamp(vZ/(2050.0*uVis),0.0,1.0);
+  float ff=clamp(f*f*(3.0-2.0*f)*0.82*(2.0-uVis),0.0,0.97);
   float a=t.a*vAlpha*(1.0-ff*0.55);
   if(a<0.02)discard;
   // 与地形用同一套雾色与太阳前向散射，避免远处房屋像半透明贴纸浮在山坡上
@@ -1644,7 +1695,7 @@ function initGLTerr(){
     glQuad=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,glQuad);
     g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),g.STATIC_DRAW);
     const al=g.getAttribLocation(p,'aPos');g.enableVertexAttribArray(al);g.vertexAttribPointer(al,2,g.FLOAT,false,0,0);
-    for(const k of ['uH','uC','uCam','uDir','uAlt','uFocal','uHorizon','uRW','uRH','uZFar','uSteps','uMaxH','uFog','uSun','uTint'])
+    for(const k of ['uH','uC','uCam','uDir','uAlt','uFocal','uHorizon','uRW','uRH','uZFar','uSteps','uMaxH','uFog','uSun','uTint','uVis'])
       U[k]=g.getUniformLocation(p,k);
     const N=GRID*GRID,hd=new Uint8Array(N*4),cd=new Uint8Array(N*4);
     let mx=0;
@@ -1697,6 +1748,7 @@ function renderTerrainGL(){
   g.uniform3f(U.uFog,SK.fog[0],SK.fog[1],SK.fog[2]);
   g.uniform3f(U.uSun,SK.sun[0],SK.sun[1],SK.sun[2]);
   g.uniform3f(U.uTint,SK.tint[0],SK.tint[1],SK.tint[2]);
+  g.uniform1f(U.uVis,WX.vis);
   g.drawArrays(g.TRIANGLE_STRIP,0,4);
   g.readPixels(0,0,RW,RH,g.RGBA,g.UNSIGNED_BYTE,glTerrBuf);
   if(AUTO){
@@ -1792,7 +1844,7 @@ function initSceneGL(){
     scSprProg=g.createProgram();g.attachShader(scSprProg,mk(g.VERTEX_SHADER,SC_SPR_VS));
     g.attachShader(scSprProg,mk(g.FRAGMENT_SHADER,SC_SPR_FS));g.linkProgram(scSprProg);
     if(!g.getProgramParameter(scSprProg,g.LINK_STATUS))throw new Error(String(g.getProgramInfoLog(scSprProg)).slice(0,160));
-    for(const k of ['uH','uC','uCam','uDir','uAlt','uFocal','uHorizon','uRW','uRH','uZFar','uSteps','uMaxH','uFog','uSun','uTint'])
+    for(const k of ['uH','uC','uCam','uDir','uAlt','uFocal','uHorizon','uRW','uRH','uZFar','uSteps','uMaxH','uFog','uSun','uTint','uVis'])
       scU[k]=g.getUniformLocation(scTerrProg,k);
     scSU.uRes=g.getUniformLocation(scSprProg,'uRes');
     scSU.uZFar=g.getUniformLocation(scSprProg,'uZFar');
@@ -1800,6 +1852,7 @@ function initSceneGL(){
     scSU.uFog=g.getUniformLocation(scSprProg,'uFog');
     scSU.uSun=g.getUniformLocation(scSprProg,'uSun');
     scSU.uTint=g.getUniformLocation(scSprProg,'uTint');
+    scSU.uVis=g.getUniformLocation(scSprProg,'uVis');
     g.useProgram(scSprProg);g.uniform1f(scSU.uZFar,ZFAR);
     scQuad=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,scQuad);
     g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),g.STATIC_DRAW);
@@ -1858,6 +1911,7 @@ function renderSceneGL(){
     g.uniform3f(scU.uFog,SK.fog[0],SK.fog[1],SK.fog[2]);
     g.uniform3f(scU.uSun,SK.sun[0],SK.sun[1],SK.sun[2]);
     g.uniform3f(scU.uTint,SK.tint[0],SK.tint[1],SK.tint[2]);
+    g.uniform1f(scU.uVis,WX.vis);
     g.drawArrays(g.TRIANGLE_STRIP,0,4);
     // --- 地物 sprite（带深度，硬件遮挡）---
     const n=buildSceneSprites(horizon,focalOff,state.y,Math.sin(state.yaw),Math.cos(state.yaw));
@@ -1879,6 +1933,7 @@ function renderSceneGL(){
       g.uniform3f(scSU.uFog,SK.fog[0],SK.fog[1],SK.fog[2]);
       g.uniform3f(scSU.uSun,SK.sun[0],SK.sun[1],SK.sun[2]);
       g.uniform3f(scSU.uTint,SK.tint[0],SK.tint[1],SK.tint[2]);
+      g.uniform1f(scSU.uVis,WX.vis);
       g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,scAtlas);g.uniform1i(scSU.uAtlas,0);
       g.enable(g.BLEND);g.blendFunc(g.SRC_ALPHA,g.ONE_MINUS_SRC_ALPHA);g.depthMask(false);
       g.drawArrays(g.TRIANGLES,0,n*6);
@@ -1941,7 +1996,11 @@ function buildSceneSprites(horizon,F,cy,sy,cyw){
     const maxH=o.t===2?RH*.34:RH*.7;
     if(hh>maxH||ww>RW*.7){scStat.skip++;continue;}
     ww=Math.max(ww,1.2);hh=Math.max(hh,1.2);
-    const x0=px-ww,y1=baseY,x1=px+ww,y0=baseY-hh;
+    let x0=px-ww,y1=baseY,x1=px+ww,y0=baseY-hh;
+    if(o.t===1){ // 树：整株随风横摆，顶点一起位移保持形状
+      const sway=WX.wind*Math.min(ww*2.2,9)*(.6+.4*Math.sin(WX.t*1.7+o.x*.031+o.z*.017));
+      x0+=sway;x1+=sway;
+    }
     const u0=spr.u,v0=spr.v,u1=spr.u+spr.du,v1=spr.v+spr.dv;
     // 两个三角形：BL,BR,TL / TL,BR,TR
     const q=[x0,y1,u0,v1, x1,y1,u1,v1, x0,y0,u0,v0,
@@ -2028,7 +2087,7 @@ function renderTerrainCPU(){
         let cr=lerp(lerp(CR[a],CR[b],fx),lerp(CR[c],CR[d],fx),fz)*ti[0];
         let cg=lerp(lerp(CG[a],CG[b],fx),lerp(CG[c],CG[d],fx),fz)*ti[1];
         let cb=lerp(lerp(CB[a],CB[b],fx),lerp(CB[c],CB[d],fx),fz)*ti[2];
-        const f=clamp(z/2050,0,1);const ff=f*f*(3-2*f)*.82;
+        const f=clamp(z/(2050*WX.vis),0,1);const ff=clamp(f*f*(3-2*f)*.82*(2-WX.vis),0,.97);
         // 水面镜面反射：只在朝太阳的视线方向出现粼粼波光
         if(WATER[a]||WATER[b]||WATER[c]||WATER[d]){
           const sp=Math.pow(sunFacing,9)*78*(1-ff);
@@ -2241,7 +2300,10 @@ function drawChurch(c,x,y,k,o){
 }
 function drawTree(c,x,y,k,o){
   const w=o.w*k,hh=o.hh*k,det=w>4;
-  if(w<.7){c.fillStyle='#3d6a42';c.fillRect(x-.7,y-hh,1.4,Math.max(1,hh));return;}
+  // 风摆：树冠随风轻微横移，近处/高处摆幅更大，固定相位避免闪烁
+  const sway=WX.wind*Math.min(w*2.4,7)*(.6+.4*Math.sin(WX.t*1.7+o.x*.031+o.z*.017));
+  if(w<.7){c.fillStyle='#3d6a42';c.fillRect(x-.7+sway*.3,y-hh,1.4,Math.max(1,hh));return;}
+  c.save();c.translate(sway,0);
   //  contact shadow
   c.fillStyle='rgba(24,42,28,.22)';
   c.beginPath();c.ellipse(x+w*.35,y,w*.95,Math.max(.7,w*.25),0,0,TAU);c.fill();
@@ -2282,6 +2344,7 @@ function drawTree(c,x,y,k,o){
     c.beginPath();c.ellipse(x-w*.42,y-hh*.98,w*.34,w*.22,-.3,0,TAU);
     c.ellipse(x+w*.30,y-hh*1.10,w*.26,w*.18,.2,0,TAU);c.fill();
   }
+  c.restore();
 }
 function roundRect(c,x,y,w,h,r){
   r=Math.min(r,w/2,h/2);
@@ -2320,18 +2383,33 @@ function drawSky(c){
   }
   // 多层积云：视差同时随航向与世界位移变化，太阳入镜时叠加受光面
   if(cloudTex){
+    // 云量决定层数与浓度：晴空稀薄、阴雨铺满；风速让云相对航向额外漂移
     const layers=[{y:-.40,a:.70,speed:.22},{y:-.22,a:.58,speed:.38},{y:-.075,a:.40,speed:.60}];
-    if(LITE)layers.length=2;
+    const cl=WX.cloud;
+    let nL=LITE?2:3;
+    if(cl<.38)nL=Math.min(nL,2);            // 晴空只留两层薄云
+    layers.length=nL;
     const travel=state.x*Math.sin(state.yaw)+state.z*Math.cos(state.yaw);
-    const warm=visible?clamp(1-Math.abs(diff)/1.45,0,1)*.32:0;
+    const drift=WX.t*WX.wind*26;            // 风推动云层（像素）
+    const warm=(visible?clamp(1-Math.abs(diff)/1.45,0,1)*.32:0)*WX.sun; // 阴天无暖色受光面
     for(const L of layers){
       const cw=W*1.15,ch=H*.30;
-      const off=((-state.yaw*focalMain*L.speed*.5-travel*L.speed*.035)%cw+cw)%cw;
+      const off=((-state.yaw*focalMain*L.speed*.5-travel*L.speed*.035+drift*L.speed)%cw+cw)%cw;
       const yy=skyH+L.y*H-ch*.5;
-      c.globalAlpha=L.a;
-      for(let x=-cw*1.5+off;x<cw*1.5;x+=cw)c.drawImage(cloudTex,x,yy,cw,ch);
-      if(warm>0&&cloudWarm){
-        c.globalCompositeOperation='lighter';c.globalAlpha=L.a*warm;
+      const a=L.a*(.34+cl*.85);             // 云量→浓度
+      // 阴雨用冷灰云替代白云；过渡期两张按 sun 交叉淡入淡出
+      const dark=clamp((.86-WX.sun)/.55,0,1);
+      if(dark<.99){
+        c.globalAlpha=a*(1-dark);
+        for(let x=-cw*1.5+off;x<cw*1.5;x+=cw)c.drawImage(cloudTex,x,yy,cw,ch);
+      }
+      if(dark>.01&&cloudDark){
+        c.globalAlpha=a*dark;
+        for(let x=-cw*1.5+off;x<cw*1.5;x+=cw)c.drawImage(cloudDark,x,yy,cw,ch);
+      }
+      c.globalAlpha=a;
+      if(warm>.01&&cloudWarm){
+        c.globalCompositeOperation='lighter';c.globalAlpha=a*warm;
         for(let x=-cw*1.5+off;x<cw*1.5;x+=cw)c.drawImage(cloudWarm,x,yy,cw,ch);
         c.globalCompositeOperation='source-over';
       }
@@ -2423,6 +2501,39 @@ function drawMissionHUD(c){
   c.fillStyle=mission.phase==='landing'?'rgba(255,196,107,.9)':'rgba(160,225,215,.7)';
   const hint=mission.phase==='gate'?'穿过前方光环 · 注意高度':(state.gear?'已放起落架 · 减速至 '+Math.round(PLANES[state.plane].min*5.4)+' km/h':'放下起落架 [G] · 平稳接地');
   c.fillText(hint,px,py+30*u);c.restore();
+}
+/* ---------------- 降水：镜头雨丝 ----------------
+   归一化屏幕坐标 + 固定种子，近/中两层视差；只按 WX.rain 强度显隐，不占 GL 管线。 */
+const RAIN_N=210,rainDrops=[];
+for(let i=0;i<RAIN_N;i++)rainDrops.push({
+  x:Math.random(),y:Math.random(),
+  len:.35+Math.random()*.85,spd:.55+Math.random()*1.05,
+  near:i%3===0
+});
+function drawWeather(c,dt){
+  const r=WX.rain;
+  if(r<.04)return;
+  c.save();
+  const slant=WX.wind*.55+.12;
+  c.lineCap='round';
+  for(let pass=0;pass<2;pass++){
+    const near=pass===1;
+    c.beginPath();
+    for(const d of rainDrops){
+      if(d.near!==near)continue;
+      d.y+=d.spd*dt*(.55+r*.85)*(near?1.35:.85);
+      d.x+=slant*d.spd*dt*.55;
+      if(d.y>1.06){d.y=-.06;d.x=Math.random();}
+      if(d.x>1.06)d.x-=.12;else if(d.x<-.06)d.x+=1.12;
+      const px=d.x*W,py=d.y*H,ln=d.len*(near?26:15)*HU*(.6+r*.7);
+      c.moveTo(px,py);c.lineTo(px-slant*ln,py+ln);
+    }
+    c.strokeStyle=near?`rgba(206,228,242,${(.20+r*.30).toFixed(3)})`:`rgba(190,214,232,${(.11+r*.18).toFixed(3)})`;
+    c.lineWidth=(near?1.5:.9)*Math.max(.8,HU);c.stroke();
+  }
+  // 雨天镜头整体压暗一点，强化阴沉感
+  c.fillStyle=`rgba(32,44,58,${(r*.08).toFixed(3)})`;c.fillRect(0,0,W,H);
+  c.restore();
 }
 function drawHUD(c,dt){
   const p=PLANES[state.plane],u=HU;
@@ -2533,7 +2644,8 @@ function drawHUD(c,dt){
   c.fillText(p.name+'  ·  '+(state.view==='chase'?'第三人称':'座舱视角')+
     '   FLAP '+(state.flap?'DOWN':'UP')+' · GEAR '+(state.gear?'DOWN':'UP'),30*u,H-30*u);
   c.fillStyle=C2;c.font=`${Math.round(9*u)}px "Consolas",monospace`;
-  c.fillText('SKYBOUND  '+state.fps+' FPS',30*u,H-16*u);
+  const visKm=Math.round(WX.vis*12*10)/10;
+  c.fillText(`SKYBOUND  ${state.fps} FPS   ·   天气 ${WX.phase}   能见度 ${visKm}km   风 ${WX.wind>=0?'+':''}${WX.wind.toFixed(2)}`,30*u,H-16*u);
 
   // 小地图
   drawMiniMap(c,dt);
@@ -2734,7 +2846,10 @@ function render(dt){
     if(state.view==='chase')drawAircraft3rd(ctx);
     else drawCockpitFrame(ctx);
   }
-  if(state.mode==='fly')drawHUD(ctx,dt);
+  if(state.mode==='fly'){
+    drawWeather(ctx,dt);
+    drawHUD(ctx,dt);
+  }
 }
 
 let lastT=0,fpsAcc=0,fpsN=0,lowFpsT=0,autoDown=false;

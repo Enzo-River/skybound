@@ -1,0 +1,25 @@
+Skybound 第三方素材来源与许可
+================================
+
+1) 飞机 Cessna 172 模型
+   来源：https://github.com/GLSullivan/cessna
+   文件：public/media/models/Cessna172.glb
+   仓库许可：MIT License
+   说明：原模型由 Boba3d 提供，Greg Sullivan 修改。
+   本项目把 GLB 离线烘焙为 c172.bin + c172.json + c172_tex*.jpg，
+   仅提取几何与贴图，未改变模型来源与署名。
+
+2) 天空全景
+   来源：Poly Haven — Alps Field (alps_field)
+   https://polyhaven.com/a/alps_field
+   许可：CC0 1.0（公有领域贡献，可商用，无需强制署名）
+   项目文件：sky_pano.jpg（从官方 1920×960 预览裁剪、压缩）
+
+3) 地表航拍纹理与法线图
+   来源：Poly Haven — Aerial Grass Rock (aerial_grass_rock)
+   https://polyhaven.com/a/aerial_grass_rock
+   许可：CC0 1.0
+   项目文件：ground_diff.jpg、ground_nor.jpg
+
+所有素材均已降采样/转码以降低运行时体积（总计约 2.5 MB）。
+低配档、file:// 打开、以及 ?assets=0 时不加载这些素材，自动回退程序化渲染。

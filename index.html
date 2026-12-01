@@ -1170,6 +1170,140 @@ function initGLPlane(){
     glPlane=null;return false;
   }
 }
+/* ---------------- 真实飞机模型（烘焙 glTF，WebGL1/2 通用） ---------------- */
+const REAL_PLANE_VS=`attribute vec3 aPos;attribute vec3 aNorm;attribute vec2 aUV;
+uniform vec3 uCam,uRight,uUp,uFwd;uniform mat3 uRot;
+uniform float uF,uCw,uCh,uOy,uSpin,uAnim,uScale;
+varying vec3 vN,vV;varying vec2 vUV;
+void main(){
+  vec3 p=aPos,n=aNorm;
+  if(uAnim>.5){
+    float cs=cos(uSpin),sn=sin(uSpin);
+    vec2 q=p.xy-vec2(0.0,-0.062);
+    p.xy=vec2(q.x*cs-q.y*sn,q.x*sn+q.y*cs)+vec2(0.0,-0.062);
+    vec2 qn=n.xy;n.xy=vec2(qn.x*cs-qn.y*sn,qn.x*sn+qn.y*cs);
+  }
+  p=uRot*(p*uScale);n=uRot*n;
+  vec3 d=p-uCam;
+  vec3 v=vec3(dot(d,uRight),dot(d,uUp),dot(d,uFwd));
+  float iz=1.0/max(v.z,0.7);
+  gl_Position=vec4(v.x*2.0*uF*iz/uCw,1.0-2.0*uOy+v.y*2.0*uF*iz/uCh,
+                   (v.z-0.7)/29.3*2.0-1.0,1.0);
+  vN=vec3(dot(n,uRight),dot(n,uUp),dot(n,uFwd));
+  vV=normalize(-v);vUV=aUV;
+}`;
+const REAL_PLANE_FS=`precision mediump float;
+varying vec3 vN,vV;varying vec2 vUV;
+uniform sampler2D uTex;uniform float uUseTex,uAlpha,uMetal,uRough;
+uniform vec3 uBase,uLight,uTint;
+void main(){
+  vec3 N=normalize(vN),V=normalize(vV),L=normalize(uLight),H=normalize(L+V);
+  vec3 alb=uUseTex>.5?texture2D(uTex,vUV).rgb:uBase;
+  alb*=mix(vec3(1.0),uTint,uUseTex>.5?0.30:0.55);
+  float dif=max(dot(N,L),0.0),ndh=max(dot(N,H),0.0);
+  float sp=pow(ndh,mix(22.0,90.0,1.0-uRough))*(0.18+uMetal*0.55);
+  vec3 sky=vec3(0.78,0.88,1.0),gnd=vec3(0.42,0.49,0.38);
+  vec3 refl=mix(gnd,sky,clamp(N.y*0.5+0.5,0.0,1.0));
+  vec3 col=alb*(0.24+0.82*dif)+refl*(0.04+uMetal*0.12)+sp;
+  gl_FragColor=vec4(col,uAlpha);
+}`;
+let realPlane={ready:false,prog:null,buf:null,attr:{},uni:{},textures:[]};
+const P_SCALE=clamp(QS.has('pscale')?parseFloat(QS.get('pscale'))||1:1,.10,2);
+function initRealPlaneGL(){
+  const g=glPlane;if(!g||!ASSETS.plane||realPlane.ready)return false;
+  try{
+    const mk=(t,s)=>{const sh=g.createShader(t);g.shaderSource(sh,s);g.compileShader(sh);
+      if(!g.getShaderParameter(sh,g.COMPILE_STATUS))throw new Error(String(g.getShaderInfoLog(sh)).slice(0,160));return sh;};
+    const p=g.createProgram();g.attachShader(p,mk(g.VERTEX_SHADER,REAL_PLANE_VS));
+    g.attachShader(p,mk(g.FRAGMENT_SHADER,REAL_PLANE_FS));g.linkProgram(p);
+    if(!g.getProgramParameter(p,g.LINK_STATUS))throw new Error(String(g.getProgramInfoLog(p)).slice(0,160));
+    realPlane.prog=p;g.useProgram(p);
+    for(const k of ['aPos','aNorm','aUV'])realPlane.attr[k]=g.getAttribLocation(p,k);
+    for(const k of ['uCam','uRight','uUp','uFwd','uRot','uF','uCw','uCh','uOy','uSpin','uAnim','uScale',
+                    'uTex','uUseTex','uAlpha','uMetal','uRough','uBase','uLight','uTint'])
+      realPlane.uni[k]=g.getUniformLocation(p,k);
+    realPlane.buf=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,realPlane.buf);
+    g.bufferData(g.ARRAY_BUFFER,ASSETS.plane.bin,g.STATIC_DRAW);
+    realPlane.textures=ASSETS.plane.tex.map(bmp=>{
+      const t=g.createTexture();g.bindTexture(g.TEXTURE_2D,t);
+      g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL,false);
+      g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,bmp);
+      g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);
+      g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE);
+      g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR_MIPMAP_LINEAR);
+      g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.LINEAR);
+      g.generateMipmap(g.TEXTURE_2D);return t;
+    });
+    realPlane.ready=true;return true;
+  }catch(e){
+    GL_REASON='real-plane-init-fail:'+String(e.message||e).slice(0,80);
+    errLog+='REALPLANE: '+GL_REASON+'\n';return false;
+  }
+}
+function drawRealPlaneGL(c,cw,ch,id,paintIdx,o){
+  if(!realPlane.ready||!ASSETS.plane||!glPlaneOK||!ACTIVE_GL_PLANE)return false;
+  const g=glPlane;
+  try{
+    if(glPlaneCanvas.width!==cw||glPlaneCanvas.height!==ch){glPlaneCanvas.width=cw;glPlaneCanvas.height=ch;}
+    g.viewport(0,0,cw,ch);g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
+    g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.disable(g.CULL_FACE);
+    const az=o.az===undefined?.10:o.az,el=o.el===undefined?.24:o.el,D=o.dist===undefined?11.4:o.dist;
+    const cam=v3(Math.sin(az)*D,1.05+Math.sin(el)*D,-Math.cos(az)*D);
+    const fwd=vNorm(vSub([0,0,.25],cam)),rgt=vNorm(vCross(fwd,[0,1,0])),upv=vCross(rgt,fwd);
+    const rollA=-(o.roll||0)*.55,pitchA=-(o.pitch||0)*.55,yawA=-(o.rudder||0)*.045;
+    const cyw=Math.cos(yawA),syw=Math.sin(yawA),cxp=Math.cos(pitchA),sxp=Math.sin(pitchA),
+          czr=Math.cos(rollA),szr=Math.sin(rollA);
+    // rotP 的等价矩阵（列主序上传）
+    const R=[czr*cyw-szr*sxp*syw,-szr*cxp,szr*sxp*cyw+czr*syw,
+             szr*cyw+czr*sxp*syw, czr*cxp,czr*sxp*cyw-szr*syw,
+             -cxp*syw, sxp, cxp*cyw];
+    const sa=.95-(o.yaw||0);
+    const Lv=vNorm([vDot([Math.sin(sa)*.80,.62,Math.cos(sa)*.80],rgt),
+                    vDot([Math.sin(sa)*.80,.62,Math.cos(sa)*.80],upv),
+                    vDot([Math.sin(sa)*.80,.62,Math.cos(sa)*.80],fwd)]);
+    const F3=Math.min(cw,ch)*(o.focal||.54),oy=(o.cy===undefined?.78:o.cy)*ch;
+    const paint=PAINTS[paintIdx]||PAINTS[0],tint=hexRGB(paint.c).map(v=>v/255);
+    const U=realPlane.uni;
+    g.useProgram(realPlane.prog);
+    g.uniform3f(U.uCam,cam[0],cam[1],cam[2]);
+    g.uniform3f(U.uRight,rgt[0],rgt[1],rgt[2]);
+    g.uniform3f(U.uUp,upv[0],upv[1],upv[2]);
+    g.uniform3f(U.uFwd,fwd[0],fwd[1],fwd[2]);
+    g.uniformMatrix3fv(U.uRot,false,new Float32Array(R));
+    g.uniform1f(U.uF,F3);g.uniform1f(U.uCw,cw);g.uniform1f(U.uCh,ch);g.uniform1f(U.uOy,oy/ch);
+    g.uniform3f(U.uLight,Lv[0],Lv[1],Lv[2]);g.uniform3f(U.uTint,tint[0],tint[1],tint[2]);
+    g.uniform1f(U.uScale,P_SCALE);g.uniform1f(U.uSpin,performance.now()*.018);
+    g.bindBuffer(g.ARRAY_BUFFER,realPlane.buf);
+    const stride=8*4;
+    for(const [key,size,off] of [['aPos',3,0],['aNorm',3,3],['aUV',2,6]]){
+      const loc=realPlane.attr[key];if(loc<0)continue;
+      g.enableVertexAttribArray(loc);g.vertexAttribPointer(loc,size,g.FLOAT,false,stride,off*4);
+    }
+    const meta=ASSETS.plane.meta;
+    const groups=meta.groups.slice().sort((a,b)=>(meta.materials[a.mat].glass?1:0)-(meta.materials[b.mat].glass?1:0));
+    for(const grp of groups){
+      const m=meta.materials[grp.mat];
+      g.uniform1f(U.uUseTex,m.tex>=0?1:0);
+      if(m.tex>=0){
+        g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,realPlane.textures[m.tex]||realPlane.textures[0]);
+        g.uniform1i(U.uTex,0);
+      }
+      g.uniform3fv(U.uBase,m.color.slice(0,3));
+      g.uniform1f(U.uAlpha,m.glass?.30:1);
+      g.uniform1f(U.uMetal,m.metal||0);g.uniform1f(U.uRough,m.rough||.5);
+      g.uniform1f(U.uAnim,m.anim?1:0);
+      if(m.glass){g.enable(g.BLEND);g.blendFunc(g.SRC_ALPHA,g.ONE_MINUS_SRC_ALPHA);g.depthMask(false);}
+      else{g.disable(g.BLEND);g.depthMask(true);}
+      g.drawArrays(g.TRIANGLES,grp.first,grp.count);
+    }
+    g.depthMask(true);g.disable(g.BLEND);
+    c.drawImage(glPlaneCanvas,0,0,cw,ch);
+    return true;
+  }catch(e){
+    GL_REASON='real-plane-draw-fail:'+String(e.message||e).slice(0,70);
+    return false;
+  }
+}
 function drawPlaneGL(c,cw,ch,id,paintIdx,o){
   const g=glPlane;if(!g||!glPlaneOK||!ACTIVE_GL_PLANE)return false;
   try{
@@ -1630,10 +1764,10 @@ void main(){vUV=aPos*.5+.5;gl_Position=vec4(aPos,0.,1.);}`;
 const SC_TERR_FS=`#version 300 es
 precision highp float;
 in vec2 vUV;out vec4 fragColor;
-uniform sampler2D uH,uC;
+uniform sampler2D uH,uC,uGround,uGroundN;
 uniform vec2 uCam,uDir;
 uniform float uAlt,uFocal,uHorizon,uRW,uRH,uZFar,uSteps,uMaxH;
-uniform vec3 uFog,uSun,uTint;uniform float uVis,uReal;
+uniform vec3 uFog,uSun,uTint;uniform float uVis,uReal,uUseGround;
 const float GRID=1024.0,CELL=7.0;
 vec2 uvAt(vec2 w){return (w/CELL+0.5)/GRID;}
 float heightAt(vec2 w){vec4 t=texture(uH,uvAt(w));return (t.r*65280.0+t.g*255.0)/16.0;}
@@ -1674,12 +1808,20 @@ void main(){
   float ff=clamp(f*f*(3.0-2.0*f)*0.82*(2.0-uVis),0.0,0.97);
   float sp=pow(sunFacing,9.0)*78.0*(1.0-ff)*waterAt(hitW);
   vec3 col;
+  vec3 gN=vec3(0.0);
   if(uReal>0.5){
     // ——拟真材质：域扭曲打碎 9 档离散色块的硬边界，再叠多尺度地面细节——
     vec2 w=hitW;
     float warpA=fbm2(w*.031+17.0),warpB=fbm2(w*.031+93.0);
     vec2 dw=w+vec2(warpA-.5,warpB-.5)*CELL*3.4;   // 边界弯曲 ±11m，田块不再是色带
     col=colorAt(dw)*uTint;
+    // 真实航拍地表纹理：170m 周期平铺，保留原生态色分区再混入照片细节
+    if(uUseGround>0.5){
+      vec2 guv=w/170.0;
+      vec3 gt=texture(uGround,guv).rgb;
+      gN=texture(uGroundN,guv).rgb*2.0-1.0;
+      col=mix(col,col*.42+gt*255.0*.58,.62);
+    }
     // 多尺度反照率扰动：大斑驳 + 中草簇 + 细土壤颗粒
     float macro=fbm2(w*.055)-.5,meso=fbm2(w*.46)-.5,micro=fbm2(w*1.9)-.5;
     col*=1.0+macro*.30+meso*.17+micro*.09;
@@ -1692,7 +1834,9 @@ void main(){
       float hD=heightAt(w-vec2(0.0,e)),hU=heightAt(w+vec2(0.0,e));
       // 2m 级微起伏法线：土块/草簇在斜射光下产生细碎明暗，而非平滑色带
       vec2 gr=vec2(vnoise(w*1.6+11.0)-.5,vnoise(w*1.6+71.0)-.5);
-      vec3 n=normalize(vec3(hL-hR+gr.x*e*.70,2.0*e*(1.0+macro*.5),hD-hU+gr.y*e*.70));
+      vec3 n=normalize(vec3(hL-hR+gr.x*e*.70+gN.x*e*.32,
+                            2.0*e*(1.0+macro*.5),
+                            hD-hU+gr.y*e*.70+gN.y*e*.32));
       vec3 L=normalize(vec3(.52,.74,.43));
       float lAmb=clamp(dot(n,L),0.0,1.0);
       // 半球环境光：朝天取冷色天光，背阴取暖色地面反射
@@ -1817,7 +1961,7 @@ void main(){
   gl_FragDepth=clamp(vZ/uZFar,0.0,1.0);
 }`;
 let scGL=null,scTerrProg=null,scSprProg=null,scSolidProg=null,scFBO=null,scQuad=null,scSprBuf=null,scSolidBuf=null;
-let scTexH=null,scTexC=null,scAtlas=null,scAtlasMap={},scU={},scSU={},scSolidU={};
+let scTexH=null,scTexC=null,scTexGround=null,scTexGroundN=null,scAtlas=null,scAtlasMap={},scU={},scSU={},scSolidU={};
 let scArr=null,scCap=0,scSolidArr=null,scSolidCap=0,scOK=false,scLowT=0,scMaxH=1000;
 let scStat={h:0,c:0,t:0,b:0,f:0,fc:0,skip:0,spr:0,solid:0};
 function glCompile(g,type,src){
@@ -1996,6 +2140,17 @@ function scTexCanvas(g,cv){
   g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,cv);
   return scTexParam(g,t);
 }
+function scTexBitmap(g,bmp){
+  const t=g.createTexture();g.bindTexture(g.TEXTURE_2D,t);
+  g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL,false);
+  g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,bmp);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.REPEAT);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.REPEAT);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR_MIPMAP_LINEAR);
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.LINEAR);
+  g.generateMipmap(g.TEXTURE_2D);
+  return t;
+}
 function initSceneGL(){
   if(!WANT_GL_SCENE)return false;
   try{
@@ -2013,7 +2168,7 @@ function initSceneGL(){
     scSolidProg=g.createProgram();g.attachShader(scSolidProg,mk(g.VERTEX_SHADER,SC_SOLID_VS));
     g.attachShader(scSolidProg,mk(g.FRAGMENT_SHADER,SC_SOLID_FS));g.linkProgram(scSolidProg);
     if(!g.getProgramParameter(scSolidProg,g.LINK_STATUS))throw new Error(String(g.getProgramInfoLog(scSolidProg)).slice(0,160));
-    for(const k of ['uH','uC','uCam','uDir','uAlt','uFocal','uHorizon','uRW','uRH','uZFar','uSteps','uMaxH','uFog','uSun','uTint','uVis','uReal'])
+    for(const k of ['uH','uC','uGround','uGroundN','uCam','uDir','uAlt','uFocal','uHorizon','uRW','uRH','uZFar','uSteps','uMaxH','uFog','uSun','uTint','uVis','uReal','uUseGround'])
       scU[k]=g.getUniformLocation(scTerrProg,k);
     scSU.uRes=g.getUniformLocation(scSprProg,'uRes');
     scSU.uZFar=g.getUniformLocation(scSprProg,'uZFar');
@@ -2041,6 +2196,7 @@ function initSceneGL(){
     }
     scMaxH=mx+60;
     scTexH=scTexData(g,hd,GRID,GRID);scTexC=scTexData(g,cd,GRID,GRID);
+    if(ASSETS.ground){scTexGround=scTexBitmap(g,ASSETS.ground);scTexGroundN=scTexBitmap(g,ASSETS.groundN);}
     scAtlas=scTexCanvas(g,buildSceneAtlas());
     g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.disable(g.CULL_FACE);
     g.disable(g.BLEND);
@@ -2077,6 +2233,9 @@ function renderSceneGL(){
     g.vertexAttribPointer(al,2,g.FLOAT,false,0,0);
     g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,scTexH);g.uniform1i(scU.uH,0);
     g.activeTexture(g.TEXTURE1);g.bindTexture(g.TEXTURE_2D,scTexC);g.uniform1i(scU.uC,1);
+    g.activeTexture(g.TEXTURE2);g.bindTexture(g.TEXTURE_2D,scTexGround);g.uniform1i(scU.uGround,2);
+    g.activeTexture(g.TEXTURE3);g.bindTexture(g.TEXTURE_2D,scTexGroundN);g.uniform1i(scU.uGroundN,3);
+    g.uniform1f(scU.uUseGround,scTexGround?1:0);
     g.uniform2f(scU.uCam,state.x,state.z);
     g.uniform2f(scU.uDir,Math.sin(state.yaw),Math.cos(state.yaw));
     g.uniform1f(scU.uAlt,state.y);g.uniform1f(scU.uFocal,focalOff);
@@ -2932,7 +3091,26 @@ function drawSky(c){
   gg.addColorStop(.500,`rgb(${SK.hor.join(',')})`);
   gg.addColorStop(.540,`rgb(${SK.fog.join(',')})`);
   gg.addColorStop(1,`rgb(${Math.round(SK.fog[0]*.62)},${Math.round(SK.fog[1]*.62)},${Math.round(SK.fog[2]*.62)})`);
-  c.fillStyle=gg;c.fillRect(-bigW/2,skyH-bigH/2,bigW,bigH);
+  if(ASSETS.sky){
+    // 真实全景天空：按航向截取 1.6 倍视场，保持贴图宽高比，纵向铺到地平线以上
+    const span=1.6,frac=FOV/TAU*span,sw=frac*ASSETS.sky.width,skW=ASSETS.sky.width;
+    const u0=(((state.yaw/TAU+0.547)%1)+1)%1;
+    const sx=(u0*skW-sw*.5+skW)%skW;
+    const dw=W*span,dh=H*span,dx=-dw*.5,dy=skyH-dh*.5;
+    const seg=(src,w,ddx,ddw)=>c.drawImage(ASSETS.sky,src,0,w,ASSETS.sky.height,ddx,dy,ddw,dh);
+    if(sx+sw<=skW)seg(sx,sw,dx,dw);
+    else{const part=skW-sx;seg(sx,part,dx,dw*part/sw+2);seg(0,sw-part,dx+dw*part/sw-2,dw*(sw-part)/sw+2);}
+    // 与程序化天空渐变混合：保留照片云层，同时让地平线雾色与地形一致
+    c.globalAlpha=.42;c.fillStyle=gg;c.fillRect(dx,dy,dw,dh);c.globalAlpha=1;
+    // 时段与天气调色：保留原有昼夜/阴雨语义
+    if(state.time==='dawn'||state.time==='dusk'){
+      c.fillStyle='rgba('+SK.low.join(',')+',.30)';c.fillRect(dx,dy,dw,dh);
+    }
+    const night=clamp(1-WX.sun,0,1);
+    if(night>.02){c.fillStyle='rgba(22,36,58,'+(night*.60).toFixed(3)+')';c.fillRect(dx,dy,dw,dh);}
+  }else{
+    c.fillStyle=gg;c.fillRect(-bigW/2,skyH-bigH/2,bigW,bigH);
+  }
   // 太阳方位（世界固定，随航向进入/离开视野）
   let diff=.95-state.yaw;
   while(diff>Math.PI)diff-=TAU;while(diff<-Math.PI)diff+=TAU;
@@ -2962,7 +3140,7 @@ function drawSky(c){
       const cw=W*1.15,ch=H*.30;
       const off=((-state.yaw*focalMain*L.speed*.5-travel*L.speed*.035+drift*L.speed)%cw+cw)%cw;
       const yy=skyH+L.y*H-ch*.5;
-      const a=L.a*(.34+cl*.85);             // 云量→浓度
+      const a=L.a*(.34+cl*.85)*(ASSETS.sky?.38:1); // 云量→浓度（真实天空上只留动态薄云）
       // 阴雨用冷灰云替代白云；过渡期两张按 sun 交叉淡入淡出
       const dark=clamp((.86-WX.sun)/.55,0,1);
       if(dark<.99){
@@ -3329,7 +3507,8 @@ function drawAircraft3rd(c){
     roll:state.roll+state.turb,pitch:state.pitch+state.turb*.6,yaw:state.yaw,rudder:input.rudder,
     gear:state.gear,throttle:state.throttle,t:performance.now()*.001
   };
-  if(!drawPlaneGL(c,W,H,p.id,state.paint,po))renderPlane3D(c,W,H,p.id,state.paint,po);
+  if(!drawRealPlaneGL(c,W,H,p.id,state.paint,po)&&
+     !drawPlaneGL(c,W,H,p.id,state.paint,po))renderPlane3D(c,W,H,p.id,state.paint,po);
 }
 function drawCockpitFrame(c){
   const u=S,t=performance.now()*.001;
@@ -3439,6 +3618,7 @@ function loop(t){
       ' kinds='+[0,1,2,3,4,5].map(t=>objects.filter(o=>o.t===t).length).join('/')+
       ' solid='+scStat.solid+' sb='+scStat.b+' sf='+scStat.f+' sfc='+scStat.fc+
       ' gl='+(ACTIVE_GL_TERR?1:0)+' sceneGL='+(ACTIVE_GL_SCENE?1:0)+' planeGL='+(ACTIVE_GL_PLANE?1:0)+' spr='+scStat.spr+' skip='+scStat.skip+
+      ' real='+(realPlane.ready?1:0)+' sky='+(ASSETS.sky?1:0)+' ground='+(typeof scTexGround!=='undefined'&&scTexGround?1:0)+
       ' lite='+(LITE?1:0)+' soft='+(CAP.software?1:0)+' boot='+CAP.bootMs+'ms'+
       ' glhit='+glStat.hit+'/'+glStat.total+' glerr='+glStat.err+
       ' first='+glStat.first.join(',')+' mid='+glStat.mid.join(',')+
@@ -3512,7 +3692,8 @@ function buildMenu(){
     const cv=d.querySelector('canvas'),cc=cv.getContext('2d');
     cc.clearRect(0,0,360,200);
     const po={az:.32,el:.28,cy:.50,focal:1.25,gear:0,roll:-.12,pitch:.03,t:.4,throttle:.32};
-    if(!drawPlaneGL(cc,360,200,p.id,state.paint,po))renderPlane3D(cc,360,200,p.id,state.paint,po);
+    if(!drawRealPlaneGL(cc,360,200,p.id,state.paint,po)&&
+       !drawPlaneGL(cc,360,200,p.id,state.paint,po))renderPlane3D(cc,360,200,p.id,state.paint,po);
   });
   const mkChips=(el,arr,cur,cb,fn)=>{
     el.innerHTML='';arr.forEach((o,i)=>{
@@ -3562,6 +3743,34 @@ $('#resMenuBtn').onclick=()=>{
   SK=SKIES[state.time];buildMenu();
 };
 
+/* ---------------- 真实素材（可选异步加载，失败/低配自动回退程序化） ----------------
+   CC0：Poly Haven 天空全景与航拍地表；飞机模型出自 MIT 仓库 GLSullivan/cessna
+   （原模型 Boba3d，Greg Sullivan 修改），已离线烘焙为轻量 bin + jpg。          */
+const ASSETS={sky:null,ground:null,groundN:null,plane:null,ready:false,fail:''};
+async function loadBitmap(url){
+  const r=await fetch(url);if(!r.ok)throw new Error(url+' '+r.status);
+  if(typeof createImageBitmap==='function')return await createImageBitmap(await r.blob());
+  const b=await r.blob();return await new Promise((res,rej)=>{
+    const im=new Image();im.onload=()=>res(im);im.onerror=()=>rej(new Error(url));im.src=URL.createObjectURL(b);
+  });
+}
+async function loadRealAssets(prog){
+  if(LITE||location.protocol==='file:'||QS.get('assets')==='0')return; // 低配/file:///显式关闭时保持程序化
+  try{
+    const texNames=['c172_tex0.jpg','c172_tex1.jpg','c172_tex2.jpg','c172_tex3.jpg','c172_tex4.jpg','c172_tex5.jpg'];
+    const [sky,gd,gn,pj,pb,texs]=await Promise.all([
+      loadBitmap('assets/sky_pano.jpg'),loadBitmap('assets/ground_diff.jpg'),loadBitmap('assets/ground_nor.jpg'),
+      fetch('assets/c172.json').then(r=>{if(!r.ok)throw new Error('c172.json '+r.status);return r.json();}),
+      fetch('assets/c172.bin').then(r=>{if(!r.ok)throw new Error('c172.bin '+r.status);return r.arrayBuffer();}),
+      Promise.all(texNames.map(n=>loadBitmap('assets/'+n)))
+    ]);
+    ASSETS.sky=sky;ASSETS.ground=gd;ASSETS.groundN=gn;
+    ASSETS.plane={meta:pj,bin:new Float32Array(pb),tex:texs};
+    ASSETS.ready=true;
+    if(prog)prog('真实素材已加载',.97);
+  }catch(e){ASSETS.fail=String(e.message||e).slice(0,120);}
+}
+
 /* ---------------- 启动 ---------------- */
 async function boot(){
   resize();
@@ -3574,9 +3783,11 @@ async function boot(){
   prog('正在生成云层…',.94);
   await new Promise(r=>setTimeout(r,20));
   buildClouds();
+  await loadRealAssets(prog);
   if(WANT_GL_SCENE)initSceneGL();
   else if(WANT_GL_TERR)initGLTerr();
   if(WANT_GL_PLANE)initGLPlane();
+  if(WANT_GL_PLANE&&ASSETS.plane)initRealPlaneGL();
   prog('准备就绪',1);
   await new Promise(r=>setTimeout(r,180));
   CAP.bootMs=Math.round(performance.now()-BOOT_T0);
@@ -3593,6 +3804,7 @@ async function boot(){
     diag.textContent=errLog+'WORLD READY objects='+objects.length+
       ' kinds='+[0,1,2,3,4,5].map(t=>objects.filter(o=>o.t===t).length).join('/')+
       ' RW='+RW+'x'+RH+' gl='+(ACTIVE_GL_TERR?1:0)+' planeGL='+(ACTIVE_GL_PLANE?1:0)+
+      ' real='+(realPlane.ready?1:0)+' sky='+(ASSETS.sky?1:0)+' ground='+(typeof scTexGround!=='undefined'&&scTexGround?1:0)+
       ' lite='+(LITE?1:0)+' soft='+(CAP.software?1:0)+' boot='+CAP.bootMs+'ms'+
       ' renderer='+CAP.renderer+(GL_REASON?' '+GL_REASON:'');
   }else{

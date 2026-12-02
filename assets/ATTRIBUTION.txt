@@ -29,5 +29,13 @@ Skybound 第三方素材来源与许可
    - Leafy Grass        https://polyhaven.com/a/leafy_grass → mat_leaf.jpg
    说明：官方 1K Diffuse 降采样到 512×512，仅作为高频细节调制，不改变体块配色。
 
-所有素材均已降采样/转码以降低运行时体积（总计约 2.8 MB）。
+5) 近景真实低模房屋
+   来源：https://github.com/kayquer/kit-cidade-lowpoly
+   许可：CC0（仓库声明 Free CC0 low poly city kit）
+   使用模型：models/residencial/casa_simples.glb、casa_sobrado.glb、
+             casas_geminadas.glb
+   项目文件：houses.bin + houses.json（离线展开索引、顶点色转 sRGB，
+             仅保留几何与纯色材质，约 187 KB），用于替换近景程序化房屋体块。
+
+所有素材均已降采样/转码以降低运行时体积（总计约 3.0 MB）。
 低配档、file:// 打开、以及 ?assets=0 时不加载这些素材，自动回退程序化渲染。

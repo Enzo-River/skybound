@@ -2397,7 +2397,18 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
       const xc=ox0*cyw-oz0*sy;if(Math.abs(xc)>zc*1.25+50)continue;
       const oy=o.y,ang=(o.t===T_HOUSE||o.t===T_FIELD||o.t===T_FENCE)?o.rot:(o.x*.7+o.z*.31),
             cs=Math.cos(ang),sn=Math.sin(ang);
-      if(o.t===T_HOUSE){ // ——房屋：四面墙 + 双坡屋顶 + 山墙 + 窗——
+      if(o.t===T_HOUSE){ // ——房屋：优先真实低模，失败回退四面墙+双坡屋顶+山墙+窗——
+        const H=ASSETS.houses;
+        if(H&&zc<430){
+          const M=H.meta.models[o.c%H.meta.models.length],B=H.bin;
+          const sx=o.w*1.05/.95,sz=o.w*.82/.95,sy=(o.hh+o.rh)/M.h;
+          const tmp=[0,0,0];
+          for(let vi=M.first;vi<M.first+M.count;vi++){
+            const q=vi*9;
+            tmp[0]=B[q+6]/255;tmp[1]=B[q+7]/255;tmp[2]=B[q+8]/255;
+            put(B[q]*sx,B[q+1]*sy,B[q+2]*sz,B[q+3],B[q+4],B[q+5],tmp,cs,sn,ox0,oz0,oy,0);
+          }
+        }else{
         const hw=o.w*1.05,hd=o.w*.82,hh=o.hh,rh=o.rh,wall=CO.wall[o.c%3],roof=CO.roof[o.c%3];
         quad([-hw,0,hd],[hw,0,hd],[hw,hh,hd],[-hw,hh,hd],[0,0,1],cs,sn,ox0,oz0,oy,wall);
         quad([hw,0,-hd],[-hw,0,-hd],[-hw,hh,-hd],[hw,hh,-hd],[0,0,-1],cs,sn,ox0,oz0,oy,wall);
@@ -2415,6 +2426,7 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
             quad([wx-ww,wy-wh,wz],[wx+ww,wy-wh,wz],[wx+ww,wy+wh,wz],[wx-ww,wy+wh,wz],
                  [0,0,1],cs,sn,ox0,oz0,oy,CO.stone);
           }
+        }
         }
       }else if(o.t===T_CHURCH){ // ——教堂：石砌塔身 + 四棱锥尖顶——
         const hw=o.w*.82,hd=o.w*.72,hh=o.hh,rh=o.rh;
@@ -3792,7 +3804,7 @@ $('#resMenuBtn').onclick=()=>{
 /* ---------------- 真实素材（可选异步加载，失败/低配自动回退程序化） ----------------
    CC0：Poly Haven 天空全景与航拍地表；飞机模型出自 MIT 仓库 GLSullivan/cessna
    （原模型 Boba3d，Greg Sullivan 修改），已离线烘焙为轻量 bin + jpg。          */
-const ASSETS={sky:null,ground:null,groundN:null,plane:null,mat:null,ready:false,fail:''};
+const ASSETS={sky:null,ground:null,groundN:null,plane:null,mat:null,houses:null,ready:false,fail:''};
 async function loadBitmap(url){
   const r=await fetch(url);if(!r.ok)throw new Error(url+' '+r.status);
   if(typeof createImageBitmap==='function')return await createImageBitmap(await r.blob());
@@ -3805,15 +3817,18 @@ async function loadRealAssets(prog){
   try{
     const texNames=['c172_tex0.jpg','c172_tex1.jpg','c172_tex2.jpg','c172_tex3.jpg','c172_tex4.jpg','c172_tex5.jpg'];
     const matNames=['mat_wall.jpg','mat_roof.jpg','mat_bark.jpg','mat_leaf.jpg'];
-    const [sky,gd,gn,pj,pb,texs,mats]=await Promise.all([
+    const [sky,gd,gn,pj,pb,texs,mats,hj,hb]=await Promise.all([
       loadBitmap('assets/sky_pano.jpg'),loadBitmap('assets/ground_diff.jpg'),loadBitmap('assets/ground_nor.jpg'),
       fetch('assets/c172.json').then(r=>{if(!r.ok)throw new Error('c172.json '+r.status);return r.json();}),
       fetch('assets/c172.bin').then(r=>{if(!r.ok)throw new Error('c172.bin '+r.status);return r.arrayBuffer();}),
       Promise.all(texNames.map(n=>loadBitmap('assets/'+n))),
-      Promise.all(matNames.map(n=>loadBitmap('assets/'+n).catch(()=>null)))
+      Promise.all(matNames.map(n=>loadBitmap('assets/'+n).catch(()=>null))),
+      fetch('assets/houses.json').then(r=>{if(!r.ok)throw new Error('houses.json '+r.status);return r.json();}),
+      fetch('assets/houses.bin').then(r=>{if(!r.ok)throw new Error('houses.bin '+r.status);return r.arrayBuffer();})
     ]);
     ASSETS.sky=sky;ASSETS.ground=gd;ASSETS.groundN=gn;
     ASSETS.plane={meta:pj,bin:new Float32Array(pb),tex:texs};
+    ASSETS.houses={meta:hj,bin:new Float32Array(hb)};
     if(mats.every(Boolean))ASSETS.mat={wall:mats[0],roof:mats[1],bark:mats[2],leaf:mats[3]};
     ASSETS.ready=true;
     if(prog)prog('真实素材已加载',.97);

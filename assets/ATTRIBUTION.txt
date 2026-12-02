@@ -21,5 +21,13 @@ Skybound 第三方素材来源与许可
    许可：CC0 1.0
    项目文件：ground_diff.jpg、ground_nor.jpg
 
-所有素材均已降采样/转码以降低运行时体积（总计约 2.5 MB）。
+4) 建筑与植被材质（三平面投影贴到近景 3D 体块）
+   来源：Poly Haven，均为 CC0 1.0
+   - Clay Roof Tiles 02  https://polyhaven.com/a/clay_roof_tiles_02 → mat_roof.jpg
+   - Plaster Stone Wall 01 https://polyhaven.com/a/plaster_stone_wall_01 → mat_wall.jpg
+   - Knotted Pine Bark  https://polyhaven.com/a/knotted_pine_bark → mat_bark.jpg
+   - Leafy Grass        https://polyhaven.com/a/leafy_grass → mat_leaf.jpg
+   说明：官方 1K Diffuse 降采样到 512×512，仅作为高频细节调制，不改变体块配色。
+
+所有素材均已降采样/转码以降低运行时体积（总计约 2.8 MB）。
 低配档、file:// 打开、以及 ?assets=0 时不加载这些素材，自动回退程序化渲染。

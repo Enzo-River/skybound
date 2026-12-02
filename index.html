@@ -109,8 +109,8 @@ html,body{width:100%;height:100%;overflow:hidden;background:#08121d;font-family:
 body.touchui #stick{left:calc(max(24px,4vw) + env(safe-area-inset-left,0px));bottom:calc(max(24px,5vh) + env(safe-area-inset-bottom,0px));width:clamp(132px,15vh,160px);height:clamp(132px,15vh,160px)}
 body.touchui #stick .knob{width:58px;height:58px;margin:-29px 0 0 -29px}
 body.touchui #thr{right:calc(max(24px,4vw) + env(safe-area-inset-right,0px));bottom:calc(max(24px,5vh) + env(safe-area-inset-bottom,0px));width:52px;height:clamp(150px,20vh,190px)}
-body.touchui #rud{right:calc(max(24px,4vw) + env(safe-area-inset-right,0px));bottom:calc(max(24px,5vh) + env(safe-area-inset-bottom,0px) + clamp(150px,20vh,190px) + 14px);width:140px;height:32px}
-body.touchui #rud .knob{width:30px;height:30px;margin:-15px 0 0 -15px}
+body.touchui #rud{right:calc(max(24px,4vw) + env(safe-area-inset-right,0px));bottom:calc(max(24px,5vh) + env(safe-area-inset-bottom,0px) + clamp(150px,20vh,190px) + 14px);width:140px;height:48px}
+body.touchui #rud .knob{width:44px;height:44px;margin:-22px 0 0 -22px}
 body.touchui .tbtns{right:calc(max(24px,4vw) + env(safe-area-inset-right,0px));top:calc(max(20px,3vh) + env(safe-area-inset-top,0px))}
 body.touchui .tbtn{width:56px;height:56px;font-size:12px;touch-action:manipulation}
 body.touchui #toast{top:calc(16% + env(safe-area-inset-top,0px))}
@@ -1817,10 +1817,20 @@ void main(){
     col=colorAt(dw)*uTint;
     // 真实航拍地表纹理：170m 周期平铺，保留原生态色分区再混入照片细节
     if(uUseGround>0.5){
+      // 双尺度旋转平铺：第二份航拍图旋转约 35°、周期改 113m，宏观噪声软混合，
+      // 消除单一 170m 贴图在低空长时间飞行时露出的规则重复网格。
       vec2 guv=w/170.0;
-      vec3 gt=texture(uGround,guv).rgb;
-      gN=texture(uGroundN,guv).rgb*2.0-1.0;
-      col=mix(col,col*.42+gt*255.0*.58,.62);
+      vec2 ruv=vec2(w.x*0.8192-w.y*0.5736,w.x*0.5736+w.y*0.8192)/113.0;
+      float mb=smoothstep(.30,.70,fbm2(w*.012+31.0));
+      vec3 gt=mix(texture(uGround,guv).rgb,texture(uGround,ruv).rgb,mb);
+      gN=mix(texture(uGroundN,guv).rgb,texture(uGroundN,ruv).rgb,mb)*2.0-1.0;
+      // 让航拍照片主导反照率，只沿用程序化分区的宏观亮度，消除 9 档离散色块
+      vec3 pt=gt*255.0;
+      float pl=dot(pt,vec3(.299,.587,.114)),cl=dot(col,vec3(.299,.587,.114));
+      vec3 photo=pt*(cl/max(pl,28.0));
+      col=mix(col,photo,.76);
+      // 宏观地块色差：打破整片地表同一亮度层级
+      col*=1.0+(fbm2(w*.008+7.0)-.5)*.18;
     }
     // 多尺度反照率扰动：大斑驳 + 中草簇 + 细土壤颗粒
     float macro=fbm2(w*.055)-.5,meso=fbm2(w*.46)-.5,micro=fbm2(w*1.9)-.5;
@@ -1921,19 +1931,20 @@ void main(){
 const SC_SOLID_VS=`#version 300 es
 in vec3 aPos;in vec3 aNorm;in vec3 aCol;   // (ox,y,oz)相对相机 + 世界法线 + 反照色0..1
 uniform vec2 uCamDir,uCamW;uniform float uFocal,uHorizon,uRW,uRH,uZFar,uCamY;
-out vec3 vNorm;out vec3 vCol;out float vZ;out vec2 vWorld;
+out vec3 vNorm;out vec3 vCol;out float vZ;out vec3 vWorld;
 void main(){
   float ox=aPos.x,oz=aPos.z,sy=uCamDir.x,cyw=uCamDir.y;
   float xc=ox*cyw-oz*sy,zc=max(ox*sy+oz*cyw,1.0);
   float sx=uRW*.5+xc*uFocal/zc;
   float py=uHorizon+(uCamY-aPos.y)*uFocal/zc;
   gl_Position=vec4(sx/uRW*2.0-1.0,1.0-py/uRH*2.0,clamp(zc/uZFar,0.0,1.0)*2.0-1.0,1.0);
-  vNorm=aNorm;vCol=aCol;vZ=zc;vWorld=uCamW+vec2(ox,oz);
+  vNorm=aNorm;vCol=aCol;vZ=zc;vWorld=vec3(uCamW.x,aPos.y,uCamW.y);
 }`;
 const SC_SOLID_FS=`#version 300 es
 precision highp float;
-in vec3 vNorm;in vec3 vCol;in float vZ;in vec2 vWorld;out vec4 fragColor;
-uniform vec3 uFog,uSun,uTint;uniform float uVis,uZFar;
+in vec3 vNorm;in vec3 vCol;in float vZ;in vec3 vWorld;out vec4 fragColor;
+uniform vec3 uFog,uSun,uTint;uniform float uVis,uZFar,uUseMat;
+uniform sampler2D uMatWall,uMatRoof,uMatBark,uMatLeaf;
 float h21(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
   return mix(mix(h21(i),h21(i+vec2(1.0,0.0)),f.x),mix(h21(i+vec2(0.0,1.0)),h21(i+vec2(1.0,1.0)),f.x),f.y);}
@@ -1947,8 +1958,25 @@ void main(){
   // 世界坐标噪声：叶簇/作物出现稳定叶影斑驳（随视点移动不闪烁），墙面石材不受影响
   float green=clamp((vCol.g-max(vCol.r,vCol.b)-.02)*6.0,0.0,1.0);
   float nearF=1.0-smoothstep(150.0,470.0,vZ);
-  float grain=vn(vWorld*.85)*.60+vn(vWorld*2.6)*.40;
+  float grain=vn(vWorld.xz*.85)*.60+vn(vWorld.xz*2.6)*.40;
   col*=1.0+(grain-.5)*.38*green*nearF;
+  // 真实材质：按体块反照色自动分类（墙石/红瓦/树皮木土/绿叶），三平面世界投影
+  // 只把照片当作高频细节调制，不改原有配色，避免整体偏色或亮度失控。
+  if(uUseMat>.5){
+    vec3 an=abs(n);
+    float S=.085;
+    vec2 uvw=an.y>.55 ? vWorld.xz*S : (an.x>an.z ? vec2(vWorld.z,vWorld.y)*S : vec2(vWorld.x,vWorld.y)*S);
+    float lum=dot(vCol,vec3(.299,.587,.114));
+    vec3 tx;
+    if(vCol.g>vCol.r*1.05 && vCol.g>vCol.b*1.05)tx=texture(uMatLeaf,uvw).rgb;
+    else if(vCol.r>vCol.g*1.5 && vCol.r>vCol.b*1.8)tx=texture(uMatRoof,uvw).rgb;
+    else if(lum<.64 && vCol.r>vCol.g*1.05)tx=texture(uMatBark,uvw).rgb;
+    else tx=texture(uMatWall,uvw).rgb;
+    float tl=dot(tx,vec3(.333));
+    vec3 detail=tx/max(tl,.20);
+    col*=mix(vec3(1.0),detail,.56*nearF);
+    col*=.88+.24*tl;
+  }
   // 接触 AO：朝下与垂直面略压暗，叶冠下缘更实
   col*=mix(.90,1.0,smoothstep(-.25,.55,n.y));
   // 与地形同款前向散射雾，避免立体房屋像贴在山坡上
@@ -1961,7 +1989,7 @@ void main(){
   gl_FragDepth=clamp(vZ/uZFar,0.0,1.0);
 }`;
 let scGL=null,scTerrProg=null,scSprProg=null,scSolidProg=null,scFBO=null,scQuad=null,scSprBuf=null,scSolidBuf=null;
-let scTexH=null,scTexC=null,scTexGround=null,scTexGroundN=null,scAtlas=null,scAtlasMap={},scU={},scSU={},scSolidU={};
+let scTexH=null,scTexC=null,scTexGround=null,scTexGroundN=null,scTexMat=[],scAtlas=null,scAtlasMap={},scU={},scSU={},scSolidU={};
 let scArr=null,scCap=0,scSolidArr=null,scSolidCap=0,scOK=false,scLowT=0,scMaxH=1000;
 let scStat={h:0,c:0,t:0,b:0,f:0,fc:0,skip:0,spr:0,solid:0};
 function glCompile(g,type,src){
@@ -2179,7 +2207,7 @@ function initSceneGL(){
     scSU.uVis=g.getUniformLocation(scSprProg,'uVis');
     g.useProgram(scSprProg);g.uniform1f(scSU.uZFar,ZFAR);
     for(const k of ['uCamDir','uCamW','uFocal','uHorizon','uRW','uRH','uZFar','uCamY',
-                    'uFog','uSun','uTint','uVis'])
+                    'uFog','uSun','uTint','uVis','uUseMat','uMatWall','uMatRoof','uMatBark','uMatLeaf'])
       scSolidU[k]=g.getUniformLocation(scSolidProg,k);
     g.useProgram(scSolidProg);g.uniform1f(scSolidU.uZFar,ZFAR);
     scQuad=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,scQuad);
@@ -2196,7 +2224,15 @@ function initSceneGL(){
     }
     scMaxH=mx+60;
     scTexH=scTexData(g,hd,GRID,GRID);scTexC=scTexData(g,cd,GRID,GRID);
-    if(ASSETS.ground){scTexGround=scTexBitmap(g,ASSETS.ground);scTexGroundN=scTexBitmap(g,ASSETS.groundN);}
+    if(ASSETS.ground){
+      scTexGround=scTexBitmap(g,ASSETS.ground);scTexGroundN=scTexBitmap(g,ASSETS.groundN);
+      // 斜视航拍贴图需要各向异性过滤，否则低空会出现规则竖条纹
+      const an=g.getExtension('EXT_texture_filter_anisotropic');
+      if(an){const mx=Math.min(8,g.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT));
+        g.bindTexture(g.TEXTURE_2D,scTexGround);g.texParameterf(g.TEXTURE_2D,an.TEXTURE_MAX_ANISOTROPY_EXT,mx);
+        g.bindTexture(g.TEXTURE_2D,scTexGroundN);g.texParameterf(g.TEXTURE_2D,an.TEXTURE_MAX_ANISOTROPY_EXT,mx);}
+    }
+    if(ASSETS.mat)scTexMat=['wall','roof','bark','leaf'].map(k=>scTexBitmap(g,ASSETS.mat[k]));
     scAtlas=scTexCanvas(g,buildSceneAtlas());
     g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.disable(g.CULL_FACE);
     g.disable(g.BLEND);
@@ -2269,6 +2305,15 @@ function renderSceneGL(){
       g.uniform3f(scSolidU.uSun,SK.sun[0],SK.sun[1],SK.sun[2]);
       g.uniform3f(scSolidU.uTint,SK.tint[0],SK.tint[1],SK.tint[2]);
       g.uniform1f(scSolidU.uVis,WX.vis);
+      const hasMat=scTexMat.length===4;
+      g.uniform1f(scSolidU.uUseMat,hasMat?1:0);
+      if(hasMat){
+        const mu=['uMatWall','uMatRoof','uMatBark','uMatLeaf'];
+        for(let m=0;m<4;m++){
+          g.activeTexture(g.TEXTURE0+4+m);g.bindTexture(g.TEXTURE_2D,scTexMat[m]);
+          g.uniform1i(scSolidU[mu[m]],4+m);
+        }
+      }
       g.drawArrays(g.TRIANGLES,0,solidN);
     }
     // --- 地物 sprite（带深度，硬件遮挡）---
@@ -3619,6 +3664,7 @@ function loop(t){
       ' solid='+scStat.solid+' sb='+scStat.b+' sf='+scStat.f+' sfc='+scStat.fc+
       ' gl='+(ACTIVE_GL_TERR?1:0)+' sceneGL='+(ACTIVE_GL_SCENE?1:0)+' planeGL='+(ACTIVE_GL_PLANE?1:0)+' spr='+scStat.spr+' skip='+scStat.skip+
       ' real='+(realPlane.ready?1:0)+' sky='+(ASSETS.sky?1:0)+' ground='+(typeof scTexGround!=='undefined'&&scTexGround?1:0)+
+      ' mat='+(ASSETS.mat?1:0)+' matTex='+(typeof scTexMat!=='undefined'?scTexMat.length:0)+
       ' lite='+(LITE?1:0)+' soft='+(CAP.software?1:0)+' boot='+CAP.bootMs+'ms'+
       ' glhit='+glStat.hit+'/'+glStat.total+' glerr='+glStat.err+
       ' first='+glStat.first.join(',')+' mid='+glStat.mid.join(',')+
@@ -3746,7 +3792,7 @@ $('#resMenuBtn').onclick=()=>{
 /* ---------------- 真实素材（可选异步加载，失败/低配自动回退程序化） ----------------
    CC0：Poly Haven 天空全景与航拍地表；飞机模型出自 MIT 仓库 GLSullivan/cessna
    （原模型 Boba3d，Greg Sullivan 修改），已离线烘焙为轻量 bin + jpg。          */
-const ASSETS={sky:null,ground:null,groundN:null,plane:null,ready:false,fail:''};
+const ASSETS={sky:null,ground:null,groundN:null,plane:null,mat:null,ready:false,fail:''};
 async function loadBitmap(url){
   const r=await fetch(url);if(!r.ok)throw new Error(url+' '+r.status);
   if(typeof createImageBitmap==='function')return await createImageBitmap(await r.blob());
@@ -3758,14 +3804,17 @@ async function loadRealAssets(prog){
   if(LITE||location.protocol==='file:'||QS.get('assets')==='0')return; // 低配/file:///显式关闭时保持程序化
   try{
     const texNames=['c172_tex0.jpg','c172_tex1.jpg','c172_tex2.jpg','c172_tex3.jpg','c172_tex4.jpg','c172_tex5.jpg'];
-    const [sky,gd,gn,pj,pb,texs]=await Promise.all([
+    const matNames=['mat_wall.jpg','mat_roof.jpg','mat_bark.jpg','mat_leaf.jpg'];
+    const [sky,gd,gn,pj,pb,texs,mats]=await Promise.all([
       loadBitmap('assets/sky_pano.jpg'),loadBitmap('assets/ground_diff.jpg'),loadBitmap('assets/ground_nor.jpg'),
       fetch('assets/c172.json').then(r=>{if(!r.ok)throw new Error('c172.json '+r.status);return r.json();}),
       fetch('assets/c172.bin').then(r=>{if(!r.ok)throw new Error('c172.bin '+r.status);return r.arrayBuffer();}),
-      Promise.all(texNames.map(n=>loadBitmap('assets/'+n)))
+      Promise.all(texNames.map(n=>loadBitmap('assets/'+n))),
+      Promise.all(matNames.map(n=>loadBitmap('assets/'+n).catch(()=>null)))
     ]);
     ASSETS.sky=sky;ASSETS.ground=gd;ASSETS.groundN=gn;
     ASSETS.plane={meta:pj,bin:new Float32Array(pb),tex:texs};
+    if(mats.every(Boolean))ASSETS.mat={wall:mats[0],roof:mats[1],bark:mats[2],leaf:mats[3]};
     ASSETS.ready=true;
     if(prog)prog('真实素材已加载',.97);
   }catch(e){ASSETS.fail=String(e.message||e).slice(0,120);}
@@ -3805,6 +3854,7 @@ async function boot(){
       ' kinds='+[0,1,2,3,4,5].map(t=>objects.filter(o=>o.t===t).length).join('/')+
       ' RW='+RW+'x'+RH+' gl='+(ACTIVE_GL_TERR?1:0)+' planeGL='+(ACTIVE_GL_PLANE?1:0)+
       ' real='+(realPlane.ready?1:0)+' sky='+(ASSETS.sky?1:0)+' ground='+(typeof scTexGround!=='undefined'&&scTexGround?1:0)+
+      ' mat='+(ASSETS.mat?1:0)+' matTex='+(typeof scTexMat!=='undefined'?scTexMat.length:0)+
       ' lite='+(LITE?1:0)+' soft='+(CAP.software?1:0)+' boot='+CAP.bootMs+'ms'+
       ' renderer='+CAP.renderer+(GL_REASON?' '+GL_REASON:'');
   }else{

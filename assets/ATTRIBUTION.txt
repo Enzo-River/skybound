@@ -29,6 +29,18 @@ Skybound 第三方素材来源与许可
    - Leafy Grass        https://polyhaven.com/a/leafy_grass → mat_leaf.jpg
    说明：官方 1K Diffuse 降采样到 512×512，仅作为高频细节调制，不改变体块配色。
 
+4b) 写实建筑瓦片/墙面纹理与法线（升级版，CC0 1.0）
+   - Red Slate Roof Tiles 01 https://polyhaven.com/a/red_slate_roof_tiles_01
+     → mat_roof2.jpg + mat_roof2_n.jpg（法线）
+   - Grey Roof Tiles 02 https://polyhaven.com/a/grey_roof_tiles_02
+     → mat_roof3.jpg + mat_roof3_n.jpg（法线）
+   - Brick Wall 04 https://polyhaven.com/a/brick_wall_04
+     → mat_wall2.jpg + mat_wall2_n.jpg（法线）
+   - White Stucco 02 https://polyhaven.com/a/white_stucco_02
+     → mat_wall3.jpg + mat_wall3_n.jpg（法线）
+   说明：官方 1K Diffuse/NormalGL 降采样到 512×512。瓦片与墙面按世界坐标
+   宏观分块切换两种材质，法线做斜光凹凸，消除整片村落同一张贴图的观感。
+
 5) 近景真实低模房屋
    来源：https://github.com/kayquer/kit-cidade-lowpoly
    许可：CC0（仓库声明 Free CC0 low poly city kit）
@@ -37,5 +49,5 @@ Skybound 第三方素材来源与许可
    项目文件：houses.bin + houses.json（离线展开索引、顶点色转 sRGB，
              仅保留几何与纯色材质，约 187 KB），用于替换近景程序化房屋体块。
 
-所有素材均已降采样/转码以降低运行时体积（总计约 3.0 MB）。
+所有素材均已降采样/转码以降低运行时体积（总计约 3.5 MB）。
 低配档、file:// 打开、以及 ?assets=0 时不加载这些素材，自动回退程序化渲染。

@@ -729,8 +729,10 @@ const CAP=(()=>{
 // 菜单阶段就要按触摸设备排版，不能等到点击“开始飞行”才识别平板
 if(((CAP.touch||navigator.maxTouchPoints>0)||QS.has('touch'))&&!QS.has('notouch'))document.body.classList.add('touchui');
 const GLMODE=QS.has('gl')?QS.get('gl'):'auto';      // 1=强制启用 0=强制关闭 auto=按能力
+// 低配判定：只有「触摸设备 + 无硬件 GPU」或「显式 lite」才算低配。
+// 旧逻辑把 4 核平板一律判 LITE，导致有 GPU 的平板也退回 2D 漫画 sprite。
 const LITE=QS.has('lite')||
-  (CAP.touch&&(CAP.cores<=4||(CAP.mem>0&&CAP.mem<=2)));
+  (CAP.touch&&(CAP.software||(CAP.mem>0&&CAP.mem<=1)));
 // 地形 shader 只在「确认为硬件 GPU + 非低配」时启用；飞机 GL 负载极小，软件后端也可跑
 const WANT_GL_SCENE=GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>=2&&!CAP.software&&!LITE&&CAP.cores>=4);
 const WANT_GL_TERR=!WANT_GL_SCENE&&(GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>0&&!CAP.software&&!LITE&&CAP.cores>=4));
@@ -1924,7 +1926,7 @@ void main(){
   vec3 col=mix(base,fog,ff)/255.0;
   col*=mix(0.76,1.07,vSunF);
   fragColor=vec4(col,a);
-  gl_FragDepth=clamp(vZ/uZFar,0.0,1.0);
+  gl_FragDepth=clamp((vZ-0.55)/uZFar,0.0,1.0);
 }`;
 /* ===== 拟真 3D 体块：房屋/教堂/树用带法线的立体网格，近景替代平面 sprite。
    顶点在 CPU 生成（含 rot 旋转与风摆），GPU 做投影 + 世界光照 + 雾 + 深度。 ===== */
@@ -1944,7 +1946,7 @@ const SC_SOLID_FS=`#version 300 es
 precision highp float;
 in vec3 vNorm;in vec3 vCol;in float vZ;in vec3 vWorld;out vec4 fragColor;
 uniform vec3 uFog,uSun,uTint;uniform float uVis,uZFar,uUseMat;
-uniform sampler2D uMatWall,uMatRoof,uMatBark,uMatLeaf;
+uniform sampler2D uMatWall,uMatRoof,uMatBark,uMatLeaf,uMatWall2,uMatRoof2,uMatWallN,uMatRoofN,uMatWall2N,uMatRoof2N;
 float h21(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
   return mix(mix(h21(i),h21(i+vec2(1.0,0.0)),f.x),mix(h21(i+vec2(0.0,1.0)),h21(i+vec2(1.0,1.0)),f.x),f.y);}
@@ -1964,18 +1966,34 @@ void main(){
   // 只把照片当作高频细节调制，不改原有配色，避免整体偏色或亮度失控。
   if(uUseMat>.5){
     vec3 an=abs(n);
-    float S=.085;
-    vec2 uvw=an.y>.55 ? vWorld.xz*S : (an.x>an.z ? vec2(vWorld.z,vWorld.y)*S : vec2(vWorld.x,vWorld.y)*S);
+    // 屋顶瓦片用更密的投影尺度，墙面砖石用中等尺度，避免瓦片被拉成条纹
     float lum=dot(vCol,vec3(.299,.587,.114));
-    vec3 tx;
-    if(vCol.g>vCol.r*1.05 && vCol.g>vCol.b*1.05)tx=texture(uMatLeaf,uvw).rgb;
-    else if(vCol.r>vCol.g*1.5 && vCol.r>vCol.b*1.8)tx=texture(uMatRoof,uvw).rgb;
-    else if(lum<.64 && vCol.r>vCol.g*1.05)tx=texture(uMatBark,uvw).rgb;
-    else tx=texture(uMatWall,uvw).rgb;
+    bool isLeaf=vCol.g>vCol.r*1.05 && vCol.g>vCol.b*1.05;
+    bool isRoof=vCol.r>vCol.g*1.5 && vCol.r>vCol.b*1.8;
+    bool isBark=lum<.64 && vCol.r>vCol.g*1.05;
+    float S=isRoof?.16:(isLeaf?.085:.11);
+    vec2 uvw=an.y>.55 ? vWorld.xz*S : (an.x>an.z ? vec2(vWorld.z,vWorld.y)*S : vec2(vWorld.x,vWorld.y)*S);
+    // 按世界坐标在两种瓦/两种墙之间做宏观块变化，打破整片村落同一张贴图
+    float pick=vn(floor(vWorld.xz*.004)*7.3);
+    vec3 tx,nx;
+    if(isLeaf){tx=texture(uMatLeaf,uvw).rgb;nx=vec3(.5,.5,1);}
+    else if(isRoof){
+      if(pick<.42){tx=texture(uMatRoof,uvw).rgb;nx=texture(uMatRoofN,uvw).rgb;}
+      else{tx=texture(uMatRoof2,uvw).rgb;nx=texture(uMatRoof2N,uvw).rgb;}
+    }
+    else if(isBark){tx=texture(uMatBark,uvw).rgb;nx=vec3(.5,.5,1);}
+    else{
+      if(pick<.5){tx=texture(uMatWall,uvw).rgb;nx=texture(uMatWallN,uvw).rgb;}
+      else{tx=texture(uMatWall2,uvw).rgb;nx=texture(uMatWall2N,uvw).rgb;}
+    }
     float tl=dot(tx,vec3(.333));
     vec3 detail=tx/max(tl,.20);
-    col*=mix(vec3(1.0),detail,.56*nearF);
-    col*=.88+.24*tl;
+    col*=mix(vec3(1.0),detail,.72*nearF);
+    col*=.84+.32*tl;
+    // 法线扰动：让瓦楞/砖缝在斜光下出现真实凹凸，而非平涂
+    vec3 nt=nx*2.0-1.0;
+    float bump=clamp(dot(nt.xy,L.xy)*.5+.5,0.0,1.0);
+    col*=.86+.28*bump;
   }
   // 接触 AO：朝下与垂直面略压暗，叶冠下缘更实
   col*=mix(.90,1.0,smoothstep(-.25,.55,n.y));
@@ -1986,7 +2004,9 @@ void main(){
   vec3 fog=mix(uFog,uSun,sunFacing*0.05);
   col=mix(col,fog,ff);
   fragColor=vec4(clamp(col,0.0,255.0)/255.0,1.0);
-  gl_FragDepth=clamp(vZ/uZFar,0.0,1.0);
+  // 深度偏移：站地物与地形命中 z 几乎相等，易被 raymarch 深度吃掉。
+  // 把体块深度略微前移，让房屋/树稳定压在地表之上。
+  gl_FragDepth=clamp((vZ-0.55)/uZFar,0.0,1.0);
 }`;
 let scGL=null,scTerrProg=null,scSprProg=null,scSolidProg=null,scFBO=null,scQuad=null,scSprBuf=null,scSolidBuf=null;
 let scTexH=null,scTexC=null,scTexGround=null,scTexGroundN=null,scTexMat=[],scAtlas=null,scAtlasMap={},scU={},scSU={},scSolidU={};
@@ -2207,7 +2227,8 @@ function initSceneGL(){
     scSU.uVis=g.getUniformLocation(scSprProg,'uVis');
     g.useProgram(scSprProg);g.uniform1f(scSU.uZFar,ZFAR);
     for(const k of ['uCamDir','uCamW','uFocal','uHorizon','uRW','uRH','uZFar','uCamY',
-                    'uFog','uSun','uTint','uVis','uUseMat','uMatWall','uMatRoof','uMatBark','uMatLeaf'])
+                    'uFog','uSun','uTint','uVis','uUseMat','uMatWall','uMatRoof','uMatBark','uMatLeaf',
+                    'uMatWall2','uMatRoof2','uMatWallN','uMatRoofN','uMatWall2N','uMatRoof2N'])
       scSolidU[k]=g.getUniformLocation(scSolidProg,k);
     g.useProgram(scSolidProg);g.uniform1f(scSolidU.uZFar,ZFAR);
     scQuad=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,scQuad);
@@ -2232,7 +2253,20 @@ function initSceneGL(){
         g.bindTexture(g.TEXTURE_2D,scTexGround);g.texParameterf(g.TEXTURE_2D,an.TEXTURE_MAX_ANISOTROPY_EXT,mx);
         g.bindTexture(g.TEXTURE_2D,scTexGroundN);g.texParameterf(g.TEXTURE_2D,an.TEXTURE_MAX_ANISOTROPY_EXT,mx);}
     }
-    if(ASSETS.mat)scTexMat=['wall','roof','bark','leaf'].map(k=>scTexBitmap(g,ASSETS.mat[k]));
+    if(ASSETS.mat){
+      const mk=k=>ASSETS.mat[k]?scTexBitmap(g,ASSETS.mat[k]):null;
+      scTexMat=['wall','roof','bark','leaf','wall2','roof2','wallN','roofN','wall2N','roof2N'].map(mk);
+      // 缺法线图时用 1x1 中性法线，避免采样到未绑定纹理导致黑块
+      for(let i=6;i<10;i++)if(!scTexMat[i]){
+        const t=g.createTexture();g.bindTexture(g.TEXTURE_2D,t);
+        g.texImage2D(g.TEXTURE_2D,0,g.RGBA,1,1,0,g.RGBA,g.UNSIGNED_BYTE,new Uint8Array([128,128,255,255]));
+        g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);
+        g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.LINEAR);
+        g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.REPEAT);
+        g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.REPEAT);
+        scTexMat[i]=t;
+      }
+    }
     scAtlas=scTexCanvas(g,buildSceneAtlas());
     g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.disable(g.CULL_FACE);
     g.disable(g.BLEND);
@@ -2305,11 +2339,12 @@ function renderSceneGL(){
       g.uniform3f(scSolidU.uSun,SK.sun[0],SK.sun[1],SK.sun[2]);
       g.uniform3f(scSolidU.uTint,SK.tint[0],SK.tint[1],SK.tint[2]);
       g.uniform1f(scSolidU.uVis,WX.vis);
-      const hasMat=scTexMat.length===4;
+      const hasMat=scTexMat.length===10;
       g.uniform1f(scSolidU.uUseMat,hasMat?1:0);
       if(hasMat){
-        const mu=['uMatWall','uMatRoof','uMatBark','uMatLeaf'];
-        for(let m=0;m<4;m++){
+        const mu=['uMatWall','uMatRoof','uMatBark','uMatLeaf','uMatWall2','uMatRoof2',
+                  'uMatWallN','uMatRoofN','uMatWall2N','uMatRoof2N'];
+        for(let m=0;m<10;m++){
           g.activeTexture(g.TEXTURE0+4+m);g.bindTexture(g.TEXTURE_2D,scTexMat[m]);
           g.uniform1i(scSolidU[mu[m]],4+m);
         }
@@ -2401,12 +2436,18 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
         const H=ASSETS.houses;
         if(H&&zc<430){
           const M=H.meta.models[o.c%H.meta.models.length],B=H.bin;
-          const sx=o.w*1.05/.95,sz=o.w*.82/.95,sy=(o.hh+o.rh)/M.h;
+          // 等比缩放：以房屋占地宽度定标，高度按模型自身比例，避免纵向拉伸成漫画高房。
+          // 抬基座 0.6m，抵消地形起伏让四角不再陷入地面。
+          const s=o.w*1.02/1.9, lift=.6;
           const tmp=[0,0,0];
+          // 地基平台：略大于房屋的压暗地面片，抵消地形起伏造成的浮空/陷入
+          const pw=o.w*.78,pz=o.w*.62,gy=.12;
+          quad([-pw,gy,-pz],[pw,gy,-pz],[pw,gy,pz],[-pw,gy,pz],[0,1,0],
+               cs,sn,ox0,oz0,oy,CO.soil);
           for(let vi=M.first;vi<M.first+M.count;vi++){
             const q=vi*9;
             tmp[0]=B[q+6]/255;tmp[1]=B[q+7]/255;tmp[2]=B[q+8]/255;
-            put(B[q]*sx,B[q+1]*sy,B[q+2]*sz,B[q+3],B[q+4],B[q+5],tmp,cs,sn,ox0,oz0,oy,0);
+            put(B[q]*s,B[q+1]*s+lift,B[q+2]*s,B[q+3],B[q+4],B[q+5],tmp,cs,sn,ox0,oz0,oy,0);
           }
         }else{
         const hw=o.w*1.05,hd=o.w*.82,hh=o.hh,rh=o.rh,wall=CO.wall[o.c%3],roof=CO.roof[o.c%3];
@@ -3816,7 +3857,9 @@ async function loadRealAssets(prog){
   if(LITE||location.protocol==='file:'||QS.get('assets')==='0')return; // 低配/file:///显式关闭时保持程序化
   try{
     const texNames=['c172_tex0.jpg','c172_tex1.jpg','c172_tex2.jpg','c172_tex3.jpg','c172_tex4.jpg','c172_tex5.jpg'];
-    const matNames=['mat_wall.jpg','mat_roof.jpg','mat_bark.jpg','mat_leaf.jpg'];
+    const matNames=['mat_wall.jpg','mat_roof.jpg','mat_bark.jpg','mat_leaf.jpg',
+                    'mat_wall2.jpg','mat_roof2.jpg','mat_wall3.jpg','mat_roof3.jpg',
+                    'mat_wall2_n.jpg','mat_roof2_n.jpg','mat_wall3_n.jpg','mat_roof3_n.jpg'];
     const [sky,gd,gn,pj,pb,texs,mats,hj,hb]=await Promise.all([
       loadBitmap('assets/sky_pano.jpg'),loadBitmap('assets/ground_diff.jpg'),loadBitmap('assets/ground_nor.jpg'),
       fetch('assets/c172.json').then(r=>{if(!r.ok)throw new Error('c172.json '+r.status);return r.json();}),
@@ -3829,7 +3872,10 @@ async function loadRealAssets(prog){
     ASSETS.sky=sky;ASSETS.ground=gd;ASSETS.groundN=gn;
     ASSETS.plane={meta:pj,bin:new Float32Array(pb),tex:texs};
     ASSETS.houses={meta:hj,bin:new Float32Array(hb)};
-    if(mats.every(Boolean))ASSETS.mat={wall:mats[0],roof:mats[1],bark:mats[2],leaf:mats[3]};
+    if(mats.slice(0,4).every(Boolean))ASSETS.mat={
+      wall:mats[0],roof:mats[1],bark:mats[2],leaf:mats[3],
+      wall2:mats[4]||mats[0],roof2:mats[5]||mats[1],wall3:mats[6]||mats[0],roof3:mats[7]||mats[1],
+      wallN:mats[8]||null,roofN:mats[10]||null,wall2N:mats[9]||null,roof2N:mats[11]||null};
     ASSETS.ready=true;
     if(prog)prog('真实素材已加载',.97);
   }catch(e){ASSETS.fail=String(e.message||e).slice(0,120);}

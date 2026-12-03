@@ -188,6 +188,7 @@ body.touchui #rotateTip{display:block}
 <div id="result" class="layer hide">
   <h2 id="resTitle">任务完成</h2>
   <div id="resBody"></div>
+  <button class="pbtn hide" id="resContinueBtn">继续飞行</button>
   <button class="pbtn" id="resRetryBtn">再飞一次</button>
   <button class="pbtn" id="resMenuBtn">返回选机</button>
 </div>
@@ -542,6 +543,14 @@ function startMission(){
   SK=skyAt(mission.skyPhase);
   toast('任务开始 · 穿越 4 道检查点后返航着陆');
 }
+function showFlightResult(title,ok,html,showContinue){
+  $('#resTitle').textContent=title;
+  $('#resTitle').className=ok?'good':'bad';
+  $('#resBody').innerHTML=html;
+  $('#resContinueBtn').classList.toggle('hide',!showContinue);
+  $('#result').classList.remove('hide');
+  state.mode='result';
+}
 function endMission(ok){
   mission.on=false;mission.phase='done';
   const secs=Math.round(mission.elapsed);
@@ -555,11 +564,49 @@ function endMission(ok){
     ['用时',Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0')],
     ['评级',ok?g:'未完成']
   ];
-  $('#resTitle').textContent=ok?'任 务 完 成':'任 务 中 止';
-  $('#resTitle').className=ok?'good':'bad';
-  $('#resBody').innerHTML=(ok?`<div class="grade">${g}</div>`:'')+rows.map(r=>`<div class="row"><span>${r[0]}</span><b>${r[1]}</b></div>`).join('');
-  state.mode='result';$('#result').classList.remove('hide');
+  showFlightResult(ok?'任 务 完 成':'任 务 中 止',ok,
+    (ok?`<div class="grade">${g}</div>`:'')+rows.map(r=>`<div class="row"><span>${r[0]}</span><b>${r[1]}</b></div>`).join(''),false);
   AudioSys.beep(ok?990:180,.28,.12);
+}
+/* ---------------- 坠毁 / 自由飞行降落 ----------------
+   触地时按下降率、速度、坡度与起落架判定：轻柔和“放起落架”进入降落结算，
+   超限则进入短暂的坠毁镜头再弹结果页；任务模式坠毁会同步中止任务。 */
+function triggerCrash(reason){
+  if(state.crashed||state.mode==='crash'||state.mode==='result')return;
+  state.crashed=true;state.crashReason=reason||'撞地';state.crashT=0;
+  state.mode='crash';
+  if(mission.on){mission.on=false;mission.phase='done';mission.grade='—';}
+  $('#warn').style.opacity='0';
+  AudioSys.beep(150,.38,.16);
+  toast('坠毁 · '+state.crashReason);
+}
+function showCrashResult(){
+  if(state.mode!=='crash')return;
+  const p=PLANES[state.plane],secs=Math.round(state.flightT);
+  const rows=[
+    ['原因',state.crashReason],
+    ['机型',p.name],
+    ['触地速度',Math.round(state.speed)+' km/h'],
+    ['触地下降率',Math.abs(state.vy).toFixed(1)+' m/s'],
+    ['任务',mission.grade==='—'?'中止':mission.grade]
+  ];
+  showFlightResult('坠 毁',false,rows.map(r=>`<div class="row"><span>${r[0]}</span><b>${r[1]}</b></div>`).join(''),true);
+  AudioSys.beep(120,.42,.14);
+}
+function finishFreeLanding(score,vy,dh){
+  const p=PLANES[state.plane],secs=Math.round(state.flightT);
+  const rows=[
+    ['机型',p.name],
+    ['下降率',Math.abs(vy).toFixed(1)+' m/s'],
+    ['距起点',Math.round(dh)+' m'],
+    ['起落架',state.gear?'已放下':'未放下'],
+    ['用时',Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0')],
+    ['着陆得分',score]
+  ];
+  showFlightResult('平 稳 降 落',true,
+    `<div class="grade">${score>=85?'S':score>=70?'A':score>=55?'B':'C'}</div>`+
+    rows.map(r=>`<div class="row"><span>${r[0]}</span><b>${r[1]}</b></div>`).join(''),true);
+  AudioSys.beep(880,.28,.12);
 }
 
 /* ---------------- 云纹理 ---------------- */
@@ -625,10 +672,10 @@ const SKIES={
   noon:{top:[20,84,166],mid:[84,156,220],low:[172,212,238],hor:[224,238,246],fog:[194,215,232],sun:[255,252,236],tint:[1,1,1],sunY:-.315,sunSize:.040},
   dusk:{top:[22,34,84],mid:[112,94,152],low:[234,142,108],hor:[255,192,136],fog:[208,174,164],sun:[255,192,126],tint:[1.09,.95,.88],sunY:-.125,sunSize:.070}
 };
-const state={mode:'menu',flightMode:'free',plane:0,paint:0,time:'noon',quality:1,view:'chase',sound:true,
+const state={mode:'menu',flightMode:'free',plane:0,paint:0,time:'noon',quality:1,baseQuality:1,qualityMode:'auto',view:'chase',sound:true,
   x:0,z:0,y:280,yaw:.55,pitch:0,roll:0,throttle:.62,speed:64,vy:0,stall:false,nearGround:false,
   gear:0,flap:0,aoa:0,gforce:1,fpa:0,slip:0,turb:0,vySmooth:0,
-  autoT:0,timeAcc:0,frames:0,fps:60,crashed:false};
+  autoT:0,timeAcc:0,frames:0,fps:60,flightT:0,crashed:false,crashReason:'',crashT:0,landInfo:null};
 let SK=SKIES.noon;
 /* ---------------- P3 任务状态 ----------------
    gates: 4 道检查点（世界坐标 + 离地高度），依次穿越；随后返航 land 着陆评分。
@@ -733,20 +780,35 @@ const GLMODE=QS.has('gl')?QS.get('gl'):'auto';      // 1=强制启用 0=强制�
 // 旧逻辑把 4 核平板一律判 LITE，导致有 GPU 的平板也退回 2D 漫画 sprite。
 const LITE=QS.has('lite')||
   (CAP.touch&&(CAP.software||(CAP.mem>0&&CAP.mem<=1)));
+/* ---------------- 性能自适应档位 ----------------
+   微信 Android 走 XWeb（部分设备回退系统 WebView），UA/GPU 名称都不足以证明有
+   硬件加速；因此按「帧率实测」逐级降载，而不是一次性把画质砍到低配。
+   降载顺序：DPR/渲染分辨率 → raymarch 步数与体块距离 → 材质/云/雨 → Canvas 2D。 */
+const UA=navigator.userAgent||'';
+const IN_WECHAT=/MicroMessenger/i.test(UA);
+const WEBVIEW_ENGINE=/XWEB\//i.test(UA)?'XWeb':(/TBS\//i.test(UA)?'X5/TBS':(IN_WECHAT?'微信内置':'标准浏览器'));
+const PERF_TIERS=[
+  {name:'保底',q:.46,dpr:1,rw:460,steps:40,reach:160,clouds:1,rain:0,mat:false,gl:false},
+  {name:'流畅',q:.66,dpr:1,rw:600,steps:64,reach:270,clouds:2,rain:90,mat:false,gl:true},
+  {name:'标准',q:1.00,dpr:IN_WECHAT?1.25:1.5,rw:820,steps:88,reach:380,clouds:2,rain:150,mat:true,gl:true},
+  {name:'高清',q:1.30,dpr:2,rw:940,steps:112,reach:470,clouds:3,rain:210,mat:true,gl:true}
+];
+const PERF={tier:QS.has('tier')?clamp(parseInt(QS.get('tier'))||0,0,3):(LITE?1:2),
+  auto:!QS.has('tier'),lowT:0,lastDrop:0,protectUntil:0,drops:[]};
 // 地形 shader 只在「确认为硬件 GPU + 非低配」时启用；飞机 GL 负载极小，软件后端也可跑
 const WANT_GL_SCENE=GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>=2&&!CAP.software&&!LITE&&CAP.cores>=4);
 const WANT_GL_TERR=!WANT_GL_SCENE&&(GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>0&&!CAP.software&&!LITE&&CAP.cores>=4));
 const WANT_GL_PLANE=GLMODE!=='0'&&CAP.webgl>0&&(GLMODE==='1'||!CAP.software);
-if(LITE)state.quality=.5;
-// 拟真总开关（动态）：标准/高清画质 + 非 LITE 才启用 3D 体块与地形材质，随菜单画质切换
-const realOn=()=>REAL_OVERRIDE===null?(!LITE&&state.quality>=1):REAL_OVERRIDE;
+if(LITE){state.quality=.5;state.baseQuality=.5;}
+// 拟真总开关（动态）：只有标准/高清档才启用 3D 体块与地形材质，帧率不足时自动让位
+const realOn=()=>PERF.tier>=2&&(REAL_OVERRIDE===null?(!LITE&&state.quality>=.9):REAL_OVERRIDE);
 let ACTIVE_GL_TERR=false,ACTIVE_GL_PLANE=false,ACTIVE_GL_SCENE=false,GL_REASON='';
 if(AUTO){
   if(QS.has('plane'))state.plane=clamp(parseInt(QS.get('plane'))||0,0,2);
   if(QS.has('time')){const t=QS.get('time');if(SKIES[t]){state.time=t;SK=SKIES[t];}}
   if(QS.has('paint'))state.paint=clamp(parseInt(QS.get('paint'))||0,0,3);
   if(QS.has('view'))state.view=QS.get('view')==='cockpit'?'cockpit':'chase';
-  if(QS.has('q'))state.quality=clamp(parseFloat(QS.get('q'))||1,.38,1.4);
+  if(QS.has('q')){state.quality=clamp(parseFloat(QS.get('q'))||1,.38,1.4);state.baseQuality=state.quality;state.qualityMode='manual';}
 }
 
 /* ================= 三维飞机软渲染器 =================
@@ -1467,7 +1529,10 @@ addEventListener('keydown',e=>{
   keys.add(k);
   if(k==='v')toggleView();
   if(k==='p'||k==='escape')togglePause();
-  if(k==='r'&&state.mode==='fly')resetFlight();
+  if(k==='r'){
+    if(state.mode==='result'||state.mode==='crash')enterFlight(false);
+    else if(state.mode==='fly')resetFlight();
+  }
   if(k==='f'&&state.mode==='fly'){state.flap=state.flap?0:1;toast(state.flap?'襟翼放下 · FLAPS DOWN':'襟翼收起 · FLAPS UP');AudioSys.beep(420,.07,.05);}
   if(k==='g'&&state.mode==='fly'){state.gear=state.gear?0:1;toast(state.gear?'起落架放下 · GEAR DOWN':'起落架收起 · GEAR UP');AudioSys.beep(300,.10,.05);}
   if(k==='m'){state.sound=!state.sound;toast(state.sound?'音效开启':'音效关闭');}
@@ -1580,11 +1645,17 @@ function resetFlight(){
   state.y=sampleH(state.x,state.z)+278;
   state.yaw=START.yaw;state.pitch=-.045;state.roll=0;state.speed=p.cruise;
   state.throttle=p.id==='glider'?.1:.62;state.vy=0;state.crashed=false;state.stall=false;
+  state.crashReason='';state.crashT=0;state.flightT=0;state.landInfo=null;
   state.aoa=0;state.gforce=1;state.fpa=0;state.slip=0;state.flap=0;state.gear=0;
   $('#thr .fill').style.height=(state.throttle*100)+'%';$('#thr .val').textContent=Math.round(state.throttle*100)+'%';
 }
 function update(dt){
   readInput();
+  if(state.mode==='crash'){
+    state.crashT+=dt;
+    if(state.crashT>1.35)showCrashResult();
+    return;
+  }
   if(state.mode==='menu'){
     // 选机界面背景：自动驾驶缓慢盘旋
     state.autoT+=dt;state.yaw+=dt*.085;
@@ -1598,6 +1669,7 @@ function update(dt){
   }
   if(state.mode!=='fly')return;
   stepWeather(dt);
+  state.flightT+=dt;
   const p=PLANES[state.plane],t=performance.now()*.001;
   state.throttle=clamp(state.throttle+input.thrDelta*dt*.42,0,1);
   $('#thr .fill').style.height=(state.throttle*100)+'%';$('#thr .val').textContent=Math.round(state.throttle*100)+'%';
@@ -1639,11 +1711,25 @@ function update(dt){
   state.turb=Math.sin(t*3.1)*(.004+(state.nearGround?.010:0)+Math.abs(state.gforce-1)*.008);
   if(agl<9){
     state.y=g+9;
-    if(state.vy<-7){
-      state.crashed=true;AudioSys.beep(180,.3,.12);
-      if(mission.on){endMission(false);mission.gates.forEach(g=>g.done=false);}
-      resetFlight();toast('触地 · 已自动复位');
+    let reason='';
+    if(state.vy<-5.2)reason='下降率过大';
+    else if(state.speed>p.max*1.08)reason='速度超限';
+    else if(Math.abs(state.roll)>.72)reason='坡度过大';
+    else if(state.gear!==1)reason='未放起落架';
+    else if(state.stall&&state.vy<-2.5)reason='低空失速';
+    else if(!mission.on&&state.speed>=p.min*1.60)reason='接地速度过高';
+    if(reason){
+      triggerCrash(reason);
+    }else if(!mission.on){
+      const safe=state.vy>-3.4&&state.speed<p.min*1.55&&Math.abs(state.roll)<.22;
+      if(safe){
+        const fromStart=Math.hypot(wrapDelta(state.x-START.x),wrapDelta(state.z-START.z));
+        const score=Math.round(clamp(1-Math.abs(state.vy)/3.4,0,1)*60+
+          clamp(1-state.speed/(p.min*1.55),0,1)*40);
+        finishFreeLanding(score,state.vy,fromStart);
+      }
     }
+    if(state.mode!=='fly')return;
   }
   $('#warn').style.opacity=(state.nearGround||state.stall)?'1':'0';
   $('#warn').textContent=state.stall?'失　速　·　STALL':'拉　起　·　PULL UP';
@@ -1682,12 +1768,14 @@ function update(dt){
           lscore=Math.round(clamp(1-Math.abs(state.vy)/3.4,0,1)*60+clamp(1-dh/L.r,0,1)*40);
           mission.score+=lscore;mission.parts.push(`着陆+${lscore}`);
           endMission(true);
-        }else if(state.vy<-7||state.speed>=pMin*1.9){
-          endMission(false);
-        }
+        }else if(state.vy<-4.2)triggerCrash('下降率过大');
+        else if(state.gear!==1)triggerCrash('未放起落架');
+        else if(state.speed>=pMin*1.9)triggerCrash('接地速度过高');
+        else if(Math.abs(state.roll)>.35)triggerCrash('坡度过大');
       }
     }
   }
+  if(state.mode!=='fly')return;
   AudioSys.update(p,state.speed,state.throttle);
 }
 
@@ -2127,12 +2215,17 @@ function renderTerrainGL(){
 }
 function glGuard(){
   if(AUTO||state.mode!=='fly')return;
-  if(ACTIVE_GL_SCENE){
-    if(state.fps<16){scLowT+=.5;if(scLowT>4){ACTIVE_GL_SCENE=false;GL_REASON='scene-slow-fallback';toast('场景 GPU 渲染偏慢，已回退 Canvas 2D');}}
+  if(PERF.tier===0){
+    if(ACTIVE_GL_SCENE||ACTIVE_GL_TERR){ACTIVE_GL_SCENE=false;ACTIVE_GL_TERR=false;GL_REASON='perf-tier-0';}
+    return;
+  }
+  const limit=PERF.tier>=2?14:12;
+  if(ACTIVE_GL_SCENE&&PERF.tier>0){
+    if(state.fps<limit){scLowT+=.5;if(scLowT>3){setPerfTier(0,true);GL_REASON='gpu-slow';}}
     else scLowT=0;
   }
-  if(!ACTIVE_GL_TERR)return;
-  if(state.fps<16){glLowT+=.5;if(glLowT>4){ACTIVE_GL_TERR=false;GL_REASON='gl-slow-fallback';toast('GPU 渲染偏慢，已回退 Canvas 2D');}}
+  if(!ACTIVE_GL_TERR||PERF.tier===0)return;
+  if(state.fps<limit){glLowT+=.5;if(glLowT>3){setPerfTier(0,true);GL_REASON='gl-readback-slow';}}
   else glLowT=0;
 }
 
@@ -2339,7 +2432,7 @@ function renderSceneGL(){
       g.uniform3f(scSolidU.uSun,SK.sun[0],SK.sun[1],SK.sun[2]);
       g.uniform3f(scSolidU.uTint,SK.tint[0],SK.tint[1],SK.tint[2]);
       g.uniform1f(scSolidU.uVis,WX.vis);
-      const hasMat=scTexMat.length===10;
+      const hasMat=PERF.materialOn&&scTexMat.length===10;
       g.uniform1f(scSolidU.uUseMat,hasMat?1:0);
       if(hasMat){
         const mu=['uMatWall','uMatRoof','uMatBark','uMatLeaf','uMatWall2','uMatRoof2',
@@ -2386,7 +2479,7 @@ function renderSceneGL(){
 /* ---- 拟真 3D 体块网格生成 ----
    仅近景启用：屋顶/墙面/树冠用带法线的三角面，随视角呈现真实侧面。
    顶点格式 9 float：ox,y,oz | nx,ny,nz | r,g,b(0..1) */
-const SOLID_REACH=470;
+let SOLID_REACH=470;   // 由性能档位动态调整；近景 3D 体块的最远生成距离
 let _solidCol=null;
 function solidColors(){
   if(_solidCol)return _solidCol;
@@ -2613,7 +2706,7 @@ function buildSceneSolids(horizon,F,cy,sy,cyw){
 function buildSceneSprites(horizon,F,cy,sy,cyw){
   const REAL_SOLID=realOn();
   const cx=state.x,cz=state.z,buildings=[],trees=[];
-  const reach=1500,fwdX=sy,fwdZ=cyw;
+  const reach=PERF.tier===0?900:(PERF.tier===1?1200:1500),fwdX=sy,fwdZ=cyw;
   const bminX=Math.floor((cx-reach)/BUCKET),bmaxX=Math.ceil((cx+reach)/BUCKET);
   const bminZ=Math.floor((cz-reach)/BUCKET),bmaxZ=Math.ceil((cz+reach)/BUCKET);
   for(let bj=bminZ;bj<=bmaxZ;bj++)for(let bi=bminX;bi<=bmaxX;bi++){
@@ -2636,7 +2729,8 @@ function buildSceneSprites(horizon,F,cy,sy,cyw){
     }
   }
   trees.sort((a,b)=>a.zc-b.zc);
-  const maxTrees=LITE?400:760;if(trees.length>maxTrees)trees.length=maxTrees;
+  const maxTrees=PERF.tier===0?220:(PERF.tier===1?380:(LITE?400:760));
+  if(trees.length>maxTrees)trees.length=maxTrees;
   const list=buildings.concat(trees);list.sort((a,b)=>b.zc-a.zc);
   scStat.h=0;scStat.c=0;scStat.t=0;scStat.b=0;scStat.f=0;scStat.fc=0;scStat.skip=0;scStat.spr=0;
   if(!scArr||scCap<list.length*42){scCap=Math.max(list.length*42,8192);scArr=new Float32Array(scCap);}
@@ -2698,7 +2792,7 @@ let RW=0,RH=0,focalOff=0,focalMain=0,skyHorizon=0,drawH=0;
 const FOV=78*Math.PI/180, ZFAR=2300;
 
 function resize(){
-  DPR=Math.min(devicePixelRatio||1,LITE?1:2);
+  DPR=Math.min(devicePixelRatio||1,LITE?1:(PERF.dprCap||2));
   W=Math.round(innerWidth*DPR);H=Math.round(innerHeight*DPR);
   canvas.width=W;canvas.height=H;canvas.style.width=innerWidth+'px';canvas.style.height=innerHeight+'px';
   skyCanvas.width=W;skyCanvas.height=H;skyCanvas.style.width=innerWidth+'px';skyCanvas.style.height=innerHeight+'px';
@@ -2707,7 +2801,8 @@ function resize(){
   const cssS=Math.min(innerWidth/1280,innerHeight/720);
   HU=clamp(cssS,.72,1.2)*DPR;
   focalMain=(W*.5)/Math.tan(FOV*.5);
-  RW=clamp(Math.round(W*(LITE?.50:.60)*state.quality),LITE?260:380,LITE?620:940);
+  const rwMin=PERF.tier===0?220:(LITE?240:320),rwMax=PERF.rwCap||940;
+  RW=clamp(Math.round(W*(LITE?.50:.60)*state.quality),rwMin,rwMax);
   RH=Math.round(RW*1.56);
   off=document.createElement('canvas');off.width=RW;off.height=RH;
   offCtx=off.getContext('2d');
@@ -2726,6 +2821,26 @@ function resize(){
   sceneCanvas.style.transform='';
   if(typeof resizeGL==='function')resizeGL();
   if(typeof resizeSceneGL==='function')resizeSceneGL();
+}
+/* 按档位重算全部负载参数；只降分辨率和几何量，不直接把拟真画面换成卡通画面。 */
+function setPerfTier(tier,announce,doResize){
+  tier=clamp(tier|0,0,3);
+  const old=PERF.tier,T=PERF_TIERS[tier];
+  PERF.tier=tier;
+  PERF.dprCap=T.dpr;PERF.rwCap=T.rw;PERF.cloudLayers=T.clouds;PERF.rainN=T.rain;
+  PERF.materialOn=T.mat;PERF.glEnabled=T.gl;
+  state.quality=clamp(state.baseQuality*T.q,.30,1.40);
+  glSteps=clamp(Math.round(T.steps*(state.quality>1.15?1.12:1)),24,128);
+  SOLID_REACH=T.reach;
+  if(tier===0){
+    ACTIVE_GL_SCENE=false;ACTIVE_GL_TERR=false;
+    GL_REASON=GL_REASON||'perf-tier-0';
+  }
+  if(announce&&old!==tier){
+    PERF.drops.push([PERF_TIERS[old].name+'→'+T.name,Math.round(performance.now())]);
+    toast('性能自适应：'+PERF_TIERS[old].name+' → '+T.name);
+  }
+  if(doResize!==false)resize();
 }
 addEventListener('resize',resize);
 
@@ -2827,7 +2942,8 @@ function drawObjects(horizon,F,cy,sy,cyw){
   }
   // 建筑优先全部保留；树木取最近的 760 棵，再按远→近绘制保证遮挡正确
   trees.sort((a,b)=>a.zc-b.zc);
-  const maxTrees=LITE?400:760;if(trees.length>maxTrees)trees.length=maxTrees;
+  const maxTrees=PERF.tier===0?220:(PERF.tier===1?380:(LITE?400:760));
+  if(trees.length>maxTrees)trees.length=maxTrees;
   const list=buildings.concat(trees);
   list.sort((a,b)=>b.zc-a.zc);
   drawStat.h=0;drawStat.c=0;drawStat.t=0;drawStat.b=0;drawStat.f=0;drawStat.fc=0;drawStat.skip=0;
@@ -3228,7 +3344,7 @@ function drawSky(c){
     // 云量决定层数与浓度：晴空稀薄、阴雨铺满；风速让云相对航向额外漂移
     const layers=[{y:-.40,a:.70,speed:.22},{y:-.22,a:.58,speed:.38},{y:-.075,a:.40,speed:.60}];
     const cl=WX.cloud;
-    let nL=LITE?2:3;
+    let nL=Math.min(layers.length,PERF.cloudLayers||3);
     if(cl<.38)nL=Math.min(nL,2);            // 晴空只留两层薄云
     layers.length=nL;
     const travel=state.x*Math.sin(state.yaw)+state.z*Math.cos(state.yaw);
@@ -3266,6 +3382,7 @@ function drawSky(c){
   halo.addColorStop(1,`rgba(${SK.sun.join(',')},0)`);
   c.fillStyle=halo;c.beginPath();c.arc(sxx,syy,sr*8,0,TAU);c.fill();
   c.fillStyle=`rgba(${SK.sun.join(',')},.94)`;c.beginPath();c.arc(sxx,syy,sr,0,TAU);c.fill();
+  if(PERF.tier<=1)return;                  // 流畅档以下跳过多次径向渐变鬼影
   // 镜头光斑（鬼影 + 变形宽银幕光条）
   c.save();c.globalCompositeOperation='lighter';
   const ghosts=[[.26,.060,'rgba(255,224,168,.19)'],[.50,.036,'rgba(140,214,255,.13)'],
@@ -3361,7 +3478,9 @@ function drawWeather(c,dt){
   for(let pass=0;pass<2;pass++){
     const near=pass===1;
     c.beginPath();
-    for(const d of rainDrops){
+    const maxDrops=Math.min(RAIN_N,PERF.rainN||RAIN_N);
+    for(let i=0;i<maxDrops;i++){
+      const d=rainDrops[i];
       if(d.near!==near)continue;
       d.y+=d.spd*dt*(.55+r*.85)*(near?1.35:.85);
       d.x+=slant*d.spd*dt*.55;
@@ -3483,11 +3602,13 @@ function drawHUD(c,dt){
 
   // 机型 / 状态
   c.textAlign='left';c.font=`${Math.round(11*u)}px sans-serif`;c.fillStyle=C;
+  const landHint=!mission.on&&state.nearGround
+    ?'  ·  降落：放起落架，速度 <'+Math.round(p.min*5.4)+' km/h，下降率 > -3.4 m/s':'';
   c.fillText(p.name+'  ·  '+(state.view==='chase'?'第三人称':'座舱视角')+
-    '   FLAP '+(state.flap?'DOWN':'UP')+' · GEAR '+(state.gear?'DOWN':'UP'),30*u,H-30*u);
+    '   FLAP '+(state.flap?'DOWN':'UP')+' · GEAR '+(state.gear?'DOWN':'UP')+landHint,30*u,H-30*u);
   c.fillStyle=C2;c.font=`${Math.round(9*u)}px "Consolas",monospace`;
   const visKm=Math.round(WX.vis*12*10)/10;
-  c.fillText(`SKYBOUND  ${state.fps} FPS   ·   天气 ${WX.phase}   能见度 ${visKm}km   风 ${WX.wind>=0?'+':''}${WX.wind.toFixed(2)}`,30*u,H-16*u);
+  c.fillText(`SKYBOUND  ${state.fps} FPS · ${PERF_TIERS[PERF.tier].name}档   ·   天气 ${WX.phase}   能见度 ${visKm}km   风 ${WX.wind>=0?'+':''}${WX.wind.toFixed(2)}`,30*u,H-16*u);
 
   // 小地图
   drawMiniMap(c,dt);
@@ -3648,6 +3769,32 @@ function drawCockpitFrame(c){
   c.restore();
 }
 
+function drawCrashFX(c){
+  const k=clamp(state.crashT/.55,0,1),u=HU;
+  c.save();
+  const vg=c.createRadialGradient(W/2,H/2,Math.min(W,H)*.18,W/2,H/2,Math.max(W,H)*.72);
+  vg.addColorStop(0,'rgba(255,70,30,0)');
+  vg.addColorStop(1,'rgba(168,24,12,'+(.52*k).toFixed(3)+')');
+  c.fillStyle=vg;c.fillRect(0,0,W,H);
+  c.translate(W/2,H*.52);
+  c.rotate(-state.roll+state.crashT*1.1);
+  const R=Math.min(W,H)*(.055+.16*k);
+  const fg=c.createRadialGradient(0,0,0,0,0,R*1.6);
+  fg.addColorStop(0,'rgba(255,246,190,'+(.95*k).toFixed(3)+')');
+  fg.addColorStop(.32,'rgba(255,158,58,'+(.72*k).toFixed(3)+')');
+  fg.addColorStop(1,'rgba(150,34,12,0)');
+  c.fillStyle=fg;c.beginPath();c.arc(0,0,R*1.6,0,TAU);c.fill();
+  c.restore();
+  c.save();c.textAlign='center';
+  c.font='600 '+Math.round(30*u)+'px sans-serif';
+  c.fillStyle='rgba(255,224,196,'+(.95*k).toFixed(3)+')';
+  c.fillText('坠　毁',W/2,H*.36);
+  c.font=Math.round(13*u)+'px sans-serif';
+  c.fillStyle='rgba(255,196,168,'+(.85*k).toFixed(3)+')';
+  c.fillText(state.crashReason,W/2,H*.36+24*u);
+  c.restore();
+}
+
 /* ---------------- 主渲染 ---------------- */
 function render(dt){
   skyHorizon=Math.tan(state.pitch)*focalMain;
@@ -3685,31 +3832,42 @@ function render(dt){
     ctx.clearRect(0,0,W,H);
   }
   // 机身 / 座舱框固定在屏幕坐标系（不随画面滚转二次平移）
-  if(state.mode==='fly'){
+  if(state.mode==='fly'||state.mode==='crash'){
     if(state.view==='chase')drawAircraft3rd(ctx);
     else drawCockpitFrame(ctx);
   }
   if(state.mode==='fly'){
     drawWeather(ctx,dt);
     drawHUD(ctx,dt);
+  }else if(state.mode==='crash'){
+    drawHUD(ctx,dt);
+    drawCrashFX(ctx);
   }
 }
 
-let lastT=0,fpsAcc=0,fpsN=0,lowFpsT=0,autoDown=false;
+let lastT=0,fpsAcc=0,fpsN=0;
 function loop(t){
-  const dt=Math.min(.05,(t-lastT)/1000||.016);lastT=t;
+  const raw=Math.max(0,(t-lastT)/1000);lastT=t;
+  if(document.hidden){fpsAcc=0;fpsN=0;requestAnimationFrame(loop);return;}
+  const dt=Math.min(.05,raw||.016);
   if(!(AUTO&&QS.has('freeze'))&&state.mode!=='pause')update(dt);
   render(dt);
-  fpsAcc+=dt;fpsN++;
+  // 用真实帧间隔统计 FPS，不用被 dt 截断后的值，否则 20fps 以下会被误判成 20fps
+  fpsAcc+=Math.min(raw,.25);fpsN++;
   if(fpsAcc>.5){
     state.fps=Math.round(fpsN/fpsAcc);fpsAcc=0;fpsN=0;
-    // 低端设备连续掉帧时自动切到流畅档（仅一次）
-    if(state.mode==='fly'&&!autoDown&&!AUTO){
-      if(state.fps<(LITE?14:21)){lowFpsT+=.5;if(lowFpsT>2){autoDown=true;state.quality=LITE?.40:.62;resize();toast('性能不足，已自动切换流畅画质');}}
-      else lowFpsT=0;
+    if(state.mode==='fly'&&PERF.auto&&PERF.tier>0&&performance.now()>PERF.protectUntil){
+      const limit=[18,20,24,28][PERF.tier],need=PERF.tier>=2?1.5:1.2;
+      if(state.fps<limit){
+        PERF.lowT+=.5;
+        if(PERF.lowT>=need&&performance.now()-PERF.lastDrop>3200){
+          PERF.lastDrop=performance.now();PERF.lowT=0;setPerfTier(PERF.tier-1,true);
+        }
+      }else PERF.lowT=0;
     }
     if(typeof glGuard==='function')glGuard();
-    if(AUTO)diag.textContent=errLog+'FPS='+state.fps+' objects='+objects.length+' RW='+RW+'x'+RH+
+    if(AUTO)diag.textContent=errLog+'FPS='+state.fps+' tier='+PERF.tier+':'+PERF_TIERS[PERF.tier].name+
+      ' drops='+PERF.drops.map(d=>d[0]).join(',')+' objects='+objects.length+' RW='+RW+'x'+RH+
       ' alt='+Math.round(state.y)+' spd='+Math.round(state.speed)+' mode='+state.mode+
       ' drawn h='+drawStat.h+' church='+drawStat.c+' tree='+drawStat.t+
       ' broad='+drawStat.b+' field='+drawStat.f+' fence='+drawStat.fc+' occluded='+drawStat.skip+
@@ -3739,8 +3897,12 @@ function updateDev(){
     ['设备内存',CAP.mem?CAP.mem+' GB（浏览器报告）':'浏览器未提供'],
     ['像素比 / 屏幕',CAP.dpr+' / '+innerWidth+'×'+innerHeight],
     ['触摸 / PointerEvents',(CAP.touch?'触摸设备':'指针设备')+' / '+(CAP.pe?'支持':'不支持（已启用 touch 兜底）')],
+    ['浏览器 / 内核',(IN_WECHAT?'微信内置浏览器':'普通浏览器')+' / '+WEBVIEW_ENGINE],
+    ['UA',UA.slice(0,180)],
     ['运行档位',LITE?'学习机低配档':'标准档'],
-    ['渲染画质',state.quality.toFixed(2)+' → '+RW+'×'+RH],
+    ['性能档位',PERF.tier+' / '+PERF_TIERS[PERF.tier].name+(PERF.auto?'（自动降级开启）':'（固定档位）')],
+    ['降级记录',PERF.drops.length?PERF.drops.map(d=>d[0]).join(' → '):'无'],
+    ['渲染画质',state.quality.toFixed(2)+' → '+RW+'×'+RH+' · DPR '+DPR+' · 步数 '+glSteps+' · 体块 '+SOLID_REACH+'m'],
     ['地形后端',ACTIVE_GL_SCENE?'全 GL 场景（地形+地物直上屏）':(ACTIVE_GL_TERR?'WebGL 着色器（readPixels 回读）':'Canvas 2D 光线投射')],
     ['地物遮挡',ACTIVE_GL_SCENE?'WebGL 硬件深度测试':'Canvas 2D 深度缓冲'],
     ['机体后端',ACTIVE_GL_PLANE?'WebGL 逐像素光照':'Canvas 2D 软光栅'],
@@ -3748,20 +3910,28 @@ function updateDev(){
     ['实时帧率',state.fps+' FPS'],
     ['URL 覆盖','?gl=0 强制2D / ?gl=1 强制WebGL / ?lite=1 低配 / ?q=0.4 画质']
   ];
-  $('#devShort').textContent=(CAP.webgl?'WebGL '+CAP.webgl:'WebGL 不可用')+' · '+
+  $('#devShort').textContent=(IN_WECHAT?'微信 ':'')+(CAP.webgl?'WebGL '+CAP.webgl:'WebGL 不可用')+' · '+
     (CAP.software?'软件渲染':'硬件加速')+' · 地形 '+(ACTIVE_GL_SCENE?'全GL':(ACTIVE_GL_TERR?'GPU':'2D'))+
-    ' · 机体 '+(ACTIVE_GL_PLANE?'GPU':'2D')+' · '+(LITE?'学习机低配档':'标准档')+
-    (CAP.bootMs?' · 加载 '+CAP.bootMs+'ms':'');
+    ' · 机体 '+(ACTIVE_GL_PLANE?'GPU':'2D')+' · 档位 '+PERF.tier+':'+PERF_TIERS[PERF.tier].name+
+    ' · '+state.fps+' FPS'+(CAP.bootMs?' · 加载 '+CAP.bootMs+'ms':'');
   $('#devBody').innerHTML=rows.map(([k,v])=>{
     const bad=/软件|不可用|不支持/.test(v),cls=bad?'bad':'ok';
     return `<tr><td>${esc(k)}</td><td class="${cls}">${esc(v)}</td></tr>`;
   }).join('');
-  $('#devNote').textContent=LITE
-    ? '检测到低配触摸设备：已自动降低分辨率、减少地物与云层、缩短地形生成分片，并保留 Canvas 2D 回退。若仍偏卡，在网址后加 ?q=0.4 可进一步降画质。'
-    : (CAP.software
-      ? 'WebGL 上下文虽可创建，但底层是软件渲染（SwiftShader / WARP），用它反而更慢，因此地形保持 Canvas 2D。换成有硬件 GPU 的设备会自动启用着色器。'
-      : '检测到硬件 GPU：已启用 WebGL 渲染。若上下文丢失或帧率持续偏低，会自动回退 Canvas 2D。');
+  $('#devNote').textContent=(IN_WECHAT?'微信 WebView 的 WebGL/硬件加速不保证稳定，本页以实测帧率为准逐级降载；':'')+
+    (LITE?'检测到低配触摸设备，从流畅档起步。':
+      (CAP.software?'WebGL 上下文可创建但为软件后端，地形保持 Canvas 2D。':'检测到硬件 GPU，按帧率动态调整分辨率与几何量。'))+
+    ' 当前 '+PERF_TIERS[PERF.tier].name+'档：DPR≤'+PERF.dprCap+'，地形步数'+glSteps+'，体块距离'+SOLID_REACH+'m，材质'+(PERF.materialOn?'开':'关')+'。'+
+    ' 若仍偏卡可在网址后加 ?tier=0 强制保底，或 ?gl=0 强制 2D；恢复自动档用 ?auto=1。';
 }
+// 微信真机可在调试控制台执行 __SKYBOUND_DIAG__() 复制完整状态，便于定位卡顿来源
+window.__SKYBOUND_DIAG__=()=>({
+  ua:UA,wechat:IN_WECHAT,engine:WEBVIEW_ENGINE,webgl:CAP.webgl,renderer:CAP.renderer,software:CAP.software,
+  cores:CAP.cores,mem:CAP.mem,dpr:DPR,render:RW+'x'+RH,fps:state.fps,tier:PERF.tier,tierName:PERF_TIERS[PERF.tier].name,
+  drops:PERF.drops.slice(),steps:glSteps,solidReach:SOLID_REACH,materials:PERF.materialOn,
+  sceneGL:ACTIVE_GL_SCENE,terrainGL:ACTIVE_GL_TERR,planeGL:ACTIVE_GL_PLANE,reason:GL_REASON,
+  assets:{sky:!!ASSETS.sky,ground:!!ASSETS.ground,plane:!!ASSETS.plane,mat:!!ASSETS.mat},bootMs:CAP.bootMs
+});
 $('#devBtn').onclick=e=>{e.stopPropagation();updateDev();$('#devPanel').classList.remove('hide');};
 $('#devClose').onclick=()=>$('#devPanel').classList.add('hide');
 $('#devPanel').onclick=e=>{if(e.target.id==='devPanel')$('#devPanel').classList.add('hide');};
@@ -3805,8 +3975,17 @@ function buildMenu(){
   const times=['清晨','正午','黄昏'],tKeys=['dawn','noon','dusk'];
   mkChips($('#timeChips'),times,tKeys.indexOf(state.time),i=>{state.time=tKeys[i];SK=SKIES[state.time];});
   mkChips($('#paintChips'),PAINTS,state.paint,i=>{state.paint=i;buildMenu();},o=>`<i style="background:${o.c}"></i>${o.n}`);
-  const quals=['流畅','标准','高清'],qVals=[.72,1,1.3];
-  mkChips($('#qualChips'),quals,qVals.indexOf(state.quality),i=>{state.quality=qVals[i];resize();});
+  const quals=['自动','流畅','标准','高清'],qVals=['auto',.72,1,1.3];
+  const qCur=state.qualityMode==='auto'?0:clamp(qVals.indexOf(state.baseQuality),1,3);
+  mkChips($('#qualChips'),quals,qCur,i=>{
+    if(i===0){
+      state.qualityMode='auto';state.baseQuality=1;PERF.auto=true;
+      setPerfTier(LITE?1:2,false,true);
+    }else{
+      state.qualityMode='manual';state.baseQuality=qVals[i];
+      setPerfTier(PERF.tier,false,true);
+    }
+  });
   const modes=['自由飞行','任务挑战'];
   mkChips($('#modeChips'),modes,state.flightMode==='mission'?1:0,i=>{state.flightMode=i?'mission':'free';});
 }
@@ -3819,13 +3998,22 @@ function enableTouchUI(){
   document.body.classList.toggle('touchui',show);
   return show;
 }
-$('#startBtn').onclick=()=>{
-  AudioSys.init();AudioSys.resume();
-  $('#menu').classList.add('hide');$('#result').classList.add('hide');
+function enterFlight(restartMission){
+  $('#menu').classList.add('hide');$('#result').classList.add('hide');$('#pause').classList.add('hide');
   enableTouchUI();
   state.mode='fly';resetFlight();
-  if(state.flightMode==='mission'){startMission();}
-  else{mission.on=false;SK=SKIES[state.time];toast('操纵杆已就绪 · 祝你飞行愉快');}
+  PERF.protectUntil=performance.now()+3500;PERF.lowT=0;
+  if(restartMission&&state.flightMode==='mission'){
+    startMission();
+  }else{
+    mission.on=false;mission.phase='done';mission.score=0;mission.parts=[];
+    SK=SKIES[state.time];
+    if(state.mode==='fly')toast('操纵杆已就绪 · 祝你飞行愉快');
+  }
+}
+$('#startBtn').onclick=()=>{
+  AudioSys.init();AudioSys.resume();
+  enterFlight(true);
 };
 $('#resumeBtn').onclick=()=>togglePause();
 $('#resetBtn').onclick=()=>{resetFlight();togglePause();toast('已重置到起点');};
@@ -3833,9 +4021,8 @@ $('#menuBtn').onclick=()=>{
   $('#pause').classList.add('hide');$('#touch').classList.add('hide');
   $('#menu').classList.remove('hide');state.mode='menu';buildMenu();
 };
-$('#resRetryBtn').onclick=()=>{
-  $('#result').classList.add('hide');state.mode='fly';resetFlight();startMission();
-};
+$('#resRetryBtn').onclick=()=>{AudioSys.resume();enterFlight(true);};
+$('#resContinueBtn').onclick=()=>{AudioSys.resume();enterFlight(false);};
 $('#resMenuBtn').onclick=()=>{
   $('#result').classList.add('hide');$('#touch').classList.add('hide');
   $('#menu').classList.remove('hide');state.mode='menu';mission.on=false;
@@ -3883,6 +4070,8 @@ async function loadRealAssets(prog){
 
 /* ---------------- 启动 ---------------- */
 async function boot(){
+  setPerfTier(PERF.tier,false,false);
+  PERF.protectUntil=performance.now()+3500;
   resize();
   const prog=(msg,v)=>{$('#lst').textContent=msg;$('#lbar').style.width=Math.round(v*100)+'%';};
   prog('正在生成地形…',.02);
@@ -3905,6 +4094,7 @@ async function boot(){
   state.x=START.x;state.z=START.z;state.y=sampleH(START.x,START.z)+285;state.yaw=START.yaw;
   if(AUTO){
     state.mode='fly';resetFlight();
+    PERF.protectUntil=performance.now()+3500;PERF.lowT=0;
     if(QS.has('mission')){state.flightMode='mission';startMission();}
     enableTouchUI();
     if(QS.has('alt'))state.y=sampleH(state.x,state.z)+parseFloat(QS.get('alt'));
@@ -3916,7 +4106,8 @@ async function boot(){
       ' RW='+RW+'x'+RH+' gl='+(ACTIVE_GL_TERR?1:0)+' planeGL='+(ACTIVE_GL_PLANE?1:0)+
       ' real='+(realPlane.ready?1:0)+' sky='+(ASSETS.sky?1:0)+' ground='+(typeof scTexGround!=='undefined'&&scTexGround?1:0)+
       ' mat='+(ASSETS.mat?1:0)+' matTex='+(typeof scTexMat!=='undefined'?scTexMat.length:0)+
-      ' lite='+(LITE?1:0)+' soft='+(CAP.software?1:0)+' boot='+CAP.bootMs+'ms'+
+      ' lite='+(LITE?1:0)+' soft='+(CAP.software?1:0)+' tier='+PERF.tier+':'+PERF_TIERS[PERF.tier].name+
+      ' wx='+(IN_WECHAT?1:0)+' boot='+CAP.bootMs+'ms'+
       ' renderer='+CAP.renderer+(GL_REASON?' '+GL_REASON:'');
   }else{
     buildMenu();$('#menu').classList.remove('hide');

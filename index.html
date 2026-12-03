@@ -182,6 +182,7 @@ body.touchui #rotateTip{display:block}
   <h2>已 暂 停</h2>
   <button class="pbtn" id="resumeBtn">继续飞行</button>
   <button class="pbtn" id="resetBtn">重置到起点</button>
+  <button class="pbtn" id="devPauseBtn">设备自检</button>
   <button class="pbtn" id="menuBtn">返回选机</button>
 </div>
 
@@ -1528,6 +1529,7 @@ addEventListener('keydown',e=>{
   if(['arrowup','arrowdown','arrowleft','arrowright',' ','tab'].includes(k))e.preventDefault();
   keys.add(k);
   if(k==='v')toggleView();
+  if(k==='i'||k==='f2'){e.preventDefault();openDev();}
   if(k==='p'||k==='escape')togglePause();
   if(k==='r'){
     if(state.mode==='result'||state.mode==='crash')enterFlight(false);
@@ -2346,20 +2348,7 @@ function initSceneGL(){
         g.bindTexture(g.TEXTURE_2D,scTexGround);g.texParameterf(g.TEXTURE_2D,an.TEXTURE_MAX_ANISOTROPY_EXT,mx);
         g.bindTexture(g.TEXTURE_2D,scTexGroundN);g.texParameterf(g.TEXTURE_2D,an.TEXTURE_MAX_ANISOTROPY_EXT,mx);}
     }
-    if(ASSETS.mat){
-      const mk=k=>ASSETS.mat[k]?scTexBitmap(g,ASSETS.mat[k]):null;
-      scTexMat=['wall','roof','bark','leaf','wall2','roof2','wallN','roofN','wall2N','roof2N'].map(mk);
-      // 缺法线图时用 1x1 中性法线，避免采样到未绑定纹理导致黑块
-      for(let i=6;i<10;i++)if(!scTexMat[i]){
-        const t=g.createTexture();g.bindTexture(g.TEXTURE_2D,t);
-        g.texImage2D(g.TEXTURE_2D,0,g.RGBA,1,1,0,g.RGBA,g.UNSIGNED_BYTE,new Uint8Array([128,128,255,255]));
-        g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);
-        g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.LINEAR);
-        g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.REPEAT);
-        g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.REPEAT);
-        scTexMat[i]=t;
-      }
-    }
+    applySceneMaterials(true);
     scAtlas=scTexCanvas(g,buildSceneAtlas());
     g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.disable(g.CULL_FACE);
     g.disable(g.BLEND);
@@ -2371,6 +2360,24 @@ function initSceneGL(){
   }catch(e){
     GL_REASON='scene-init-fail:'+String(e.message||e).slice(0,90);
     scOK=false;ACTIVE_GL_SCENE=false;scGL=null;return false;
+  }
+}
+// 材质纹理可在首屏之后到达：此时补上传到已存在的 GL 上下文，后续帧自动启用
+function applySceneMaterials(force){
+  if(!force&&(!scGL||!scOK||!ASSETS.mat))return;
+  if(!ASSETS.mat)return;
+  const g=scGL;
+  const mk=k=>ASSETS.mat[k]?scTexBitmap(g,ASSETS.mat[k]):null;
+  scTexMat=['wall','roof','bark','leaf','wall2','roof2','wallN','roofN','wall2N','roof2N'].map(mk);
+  // 缺法线图时用 1x1 中性法线，避免采样到未绑定纹理导致黑块
+  for(let i=6;i<10;i++)if(!scTexMat[i]){
+    const t=g.createTexture();g.bindTexture(g.TEXTURE_2D,t);
+    g.texImage2D(g.TEXTURE_2D,0,g.RGBA,1,1,0,g.RGBA,g.UNSIGNED_BYTE,new Uint8Array([128,128,255,255]));
+    g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR);
+    g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MAG_FILTER,g.LINEAR);
+    g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.REPEAT);
+    g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.REPEAT);
+    scTexMat[i]=t;
   }
 }
 function resizeSceneGL(){
@@ -3900,14 +3907,16 @@ function updateDev(){
     ['浏览器 / 内核',(IN_WECHAT?'微信内置浏览器':'普通浏览器')+' / '+WEBVIEW_ENGINE],
     ['UA',UA.slice(0,180)],
     ['运行档位',LITE?'学习机低配档':'标准档'],
+    ['采样场景',state.mode==='fly'?'飞行中':(state.mode==='pause'?'飞行暂停（仍在渲染）':(state.mode==='crash'?'坠毁镜头':'选机菜单'))],
     ['性能档位',PERF.tier+' / '+PERF_TIERS[PERF.tier].name+(PERF.auto?'（自动降级开启）':'（固定档位）')],
     ['降级记录',PERF.drops.length?PERF.drops.map(d=>d[0]).join(' → '):'无'],
     ['渲染画质',state.quality.toFixed(2)+' → '+RW+'×'+RH+' · DPR '+DPR+' · 步数 '+glSteps+' · 体块 '+SOLID_REACH+'m'],
+    ['材质纹理',ASSETS.mat?'已加载':(ASSETS.matPending?'后台加载中':'程序化 / 未启用')],
     ['地形后端',ACTIVE_GL_SCENE?'全 GL 场景（地形+地物直上屏）':(ACTIVE_GL_TERR?'WebGL 着色器（readPixels 回读）':'Canvas 2D 光线投射')],
     ['地物遮挡',ACTIVE_GL_SCENE?'WebGL 硬件深度测试':'Canvas 2D 深度缓冲'],
     ['机体后端',ACTIVE_GL_PLANE?'WebGL 逐像素光照':'Canvas 2D 软光栅'],
     ['首次加载',CAP.bootMs?CAP.bootMs+' ms':'—'],
-    ['实时帧率',state.fps+' FPS'],
+    ['实时帧率（当前场景）',state.fps+' FPS'],
     ['URL 覆盖','?gl=0 强制2D / ?gl=1 强制WebGL / ?lite=1 低配 / ?q=0.4 画质']
   ];
   $('#devShort').textContent=(IN_WECHAT?'微信 ':'')+(CAP.webgl?'WebGL '+CAP.webgl:'WebGL 不可用')+' · '+
@@ -3922,17 +3931,20 @@ function updateDev(){
     (LITE?'检测到低配触摸设备，从流畅档起步。':
       (CAP.software?'WebGL 上下文可创建但为软件后端，地形保持 Canvas 2D。':'检测到硬件 GPU，按帧率动态调整分辨率与几何量。'))+
     ' 当前 '+PERF_TIERS[PERF.tier].name+'档：DPR≤'+PERF.dprCap+'，地形步数'+glSteps+'，体块距离'+SOLID_REACH+'m，材质'+(PERF.materialOn?'开':'关')+'。'+
+    ' 飞行中按 暂停 → 设备自检（或键盘 I）可查看飞行帧率；选机菜单的自检只代表菜单背景负载。'+
     ' 若仍偏卡可在网址后加 ?tier=0 强制保底，或 ?gl=0 强制 2D；恢复自动档用 ?auto=1。';
 }
+function openDev(){updateDev();$('#devPanel').classList.remove('hide');}
 // 微信真机可在调试控制台执行 __SKYBOUND_DIAG__() 复制完整状态，便于定位卡顿来源
 window.__SKYBOUND_DIAG__=()=>({
   ua:UA,wechat:IN_WECHAT,engine:WEBVIEW_ENGINE,webgl:CAP.webgl,renderer:CAP.renderer,software:CAP.software,
   cores:CAP.cores,mem:CAP.mem,dpr:DPR,render:RW+'x'+RH,fps:state.fps,tier:PERF.tier,tierName:PERF_TIERS[PERF.tier].name,
   drops:PERF.drops.slice(),steps:glSteps,solidReach:SOLID_REACH,materials:PERF.materialOn,
   sceneGL:ACTIVE_GL_SCENE,terrainGL:ACTIVE_GL_TERR,planeGL:ACTIVE_GL_PLANE,reason:GL_REASON,
-  assets:{sky:!!ASSETS.sky,ground:!!ASSETS.ground,plane:!!ASSETS.plane,mat:!!ASSETS.mat},bootMs:CAP.bootMs
+  assets:{sky:!!ASSETS.sky,ground:!!ASSETS.ground,plane:!!ASSETS.plane,mat:!!ASSETS.mat,matPending:ASSETS.matPending},bootMs:CAP.bootMs
 });
-$('#devBtn').onclick=e=>{e.stopPropagation();updateDev();$('#devPanel').classList.remove('hide');};
+$('#devBtn').onclick=e=>{e.stopPropagation();openDev();};
+$('#devPauseBtn').onclick=e=>{e.stopPropagation();openDev();};
 $('#devClose').onclick=()=>$('#devPanel').classList.add('hide');
 $('#devPanel').onclick=e=>{if(e.target.id==='devPanel')$('#devPanel').classList.add('hide');};
 
@@ -4015,8 +4027,8 @@ $('#startBtn').onclick=()=>{
   AudioSys.init();AudioSys.resume();
   enterFlight(true);
 };
-$('#resumeBtn').onclick=()=>togglePause();
-$('#resetBtn').onclick=()=>{resetFlight();togglePause();toast('已重置到起点');};
+$('#resumeBtn').onclick=()=>{$('#devPanel').classList.add('hide');togglePause();};
+$('#resetBtn').onclick=()=>{$('#devPanel').classList.add('hide');resetFlight();togglePause();toast('已重置到起点');};
 $('#menuBtn').onclick=()=>{
   $('#pause').classList.add('hide');$('#touch').classList.add('hide');
   $('#menu').classList.remove('hide');state.mode='menu';buildMenu();
@@ -4032,7 +4044,7 @@ $('#resMenuBtn').onclick=()=>{
 /* ---------------- 真实素材（可选异步加载，失败/低配自动回退程序化） ----------------
    CC0：Poly Haven 天空全景与航拍地表；飞机模型出自 MIT 仓库 GLSullivan/cessna
    （原模型 Boba3d，Greg Sullivan 修改），已离线烘焙为轻量 bin + jpg。          */
-const ASSETS={sky:null,ground:null,groundN:null,plane:null,mat:null,houses:null,ready:false,fail:''};
+const ASSETS={sky:null,ground:null,groundN:null,plane:null,mat:null,houses:null,ready:false,matPending:false,fail:''};
 async function loadBitmap(url){
   const r=await fetch(url);if(!r.ok)throw new Error(url+' '+r.status);
   if(typeof createImageBitmap==='function')return await createImageBitmap(await r.blob());
@@ -4040,32 +4052,44 @@ async function loadBitmap(url){
     const im=new Image();im.onload=()=>res(im);im.onerror=()=>rej(new Error(url));im.src=URL.createObjectURL(b);
   });
 }
-async function loadRealAssets(prog){
-  if(LITE||location.protocol==='file:'||QS.get('assets')==='0')return; // 低配/file:///显式关闭时保持程序化
+const canLoadAssets=()=>!LITE&&location.protocol!=='file:'&&QS.get('assets')!=='0';
+// 核心素材（天空/地表/机体/建筑）必须先于 GL 初始化完成；材质图可选，允许后台补载
+async function loadCoreAssets(prog){
+  if(!canLoadAssets())return;
   try{
     const texNames=['c172_tex0.jpg','c172_tex1.jpg','c172_tex2.jpg','c172_tex3.jpg','c172_tex4.jpg','c172_tex5.jpg'];
-    const matNames=['mat_wall.jpg','mat_roof.jpg','mat_bark.jpg','mat_leaf.jpg',
-                    'mat_wall2.jpg','mat_roof2.jpg','mat_wall3.jpg','mat_roof3.jpg',
-                    'mat_wall2_n.jpg','mat_roof2_n.jpg','mat_wall3_n.jpg','mat_roof3_n.jpg'];
-    const [sky,gd,gn,pj,pb,texs,mats,hj,hb]=await Promise.all([
+    const [sky,gd,gn,pj,pb,texs,hj,hb]=await Promise.all([
       loadBitmap('assets/sky_pano.jpg'),loadBitmap('assets/ground_diff.jpg'),loadBitmap('assets/ground_nor.jpg'),
       fetch('assets/c172.json').then(r=>{if(!r.ok)throw new Error('c172.json '+r.status);return r.json();}),
       fetch('assets/c172.bin').then(r=>{if(!r.ok)throw new Error('c172.bin '+r.status);return r.arrayBuffer();}),
       Promise.all(texNames.map(n=>loadBitmap('assets/'+n))),
-      Promise.all(matNames.map(n=>loadBitmap('assets/'+n).catch(()=>null))),
       fetch('assets/houses.json').then(r=>{if(!r.ok)throw new Error('houses.json '+r.status);return r.json();}),
       fetch('assets/houses.bin').then(r=>{if(!r.ok)throw new Error('houses.bin '+r.status);return r.arrayBuffer();})
     ]);
     ASSETS.sky=sky;ASSETS.ground=gd;ASSETS.groundN=gn;
     ASSETS.plane={meta:pj,bin:new Float32Array(pb),tex:texs};
     ASSETS.houses={meta:hj,bin:new Float32Array(hb)};
-    if(mats.slice(0,4).every(Boolean))ASSETS.mat={
-      wall:mats[0],roof:mats[1],bark:mats[2],leaf:mats[3],
-      wall2:mats[4]||mats[0],roof2:mats[5]||mats[1],wall3:mats[6]||mats[0],roof3:mats[7]||mats[1],
-      wallN:mats[8]||null,roofN:mats[10]||null,wall2N:mats[9]||null,roof2N:mats[11]||null};
     ASSETS.ready=true;
-    if(prog)prog('真实素材已加载',.97);
+    if(prog)prog('核心素材已加载',.97);
   }catch(e){ASSETS.fail=String(e.message||e).slice(0,120);}
+}
+async function loadMaterialAssets(){
+  if(!canLoadAssets())return;
+  ASSETS.matPending=true;
+  try{
+    const matNames=['mat_wall.jpg','mat_roof.jpg','mat_bark.jpg','mat_leaf.jpg',
+                    'mat_wall2.jpg','mat_roof2.jpg','mat_wall3.jpg','mat_roof3.jpg',
+                    'mat_wall2_n.jpg','mat_roof2_n.jpg','mat_wall3_n.jpg','mat_roof3_n.jpg'];
+    const mats=await Promise.all(matNames.map(n=>loadBitmap('assets/'+n).catch(()=>null)));
+    if(mats.slice(0,4).every(Boolean)){
+      ASSETS.mat={
+        wall:mats[0],roof:mats[1],bark:mats[2],leaf:mats[3],
+        wall2:mats[4]||mats[0],roof2:mats[5]||mats[1],wall3:mats[6]||mats[0],roof3:mats[7]||mats[1],
+        wallN:mats[8]||null,roofN:mats[10]||null,wall2N:mats[9]||null,roof2N:mats[11]||null};
+      applySceneMaterials();
+    }
+  }catch(e){/* 可选材质失败时保留程序化外观，不阻断启动 */}
+  ASSETS.matPending=false;
 }
 
 /* ---------------- 启动 ---------------- */
@@ -4075,6 +4099,9 @@ async function boot(){
   resize();
   const prog=(msg,v)=>{$('#lst').textContent=msg;$('#lbar').style.width=Math.round(v*100)+'%';};
   prog('正在生成地形…',.02);
+  // 素材请求先发出：地形 CPU 生成与网络/解码并行，材质图允许首屏后再补
+  const coreP=loadCoreAssets();
+  const matP=loadMaterialAssets();
   await new Promise(r=>setTimeout(r,60));
   const villages=await buildWorld(prog);
   START=pickStart(villages);
@@ -4082,7 +4109,8 @@ async function boot(){
   prog('正在生成云层…',.94);
   await new Promise(r=>setTimeout(r,20));
   buildClouds();
-  await loadRealAssets(prog);
+  await coreP;
+  prog('真实素材已加载',.97);
   if(WANT_GL_SCENE)initSceneGL();
   else if(WANT_GL_TERR)initGLTerr();
   if(WANT_GL_PLANE)initGLPlane();

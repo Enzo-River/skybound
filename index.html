@@ -103,6 +103,8 @@ html,body{width:100%;height:100%;overflow:hidden;background:#08121d;font-family:
 .devcard .ok{color:#69e3c2}.devcard .bad{color:#ffc58a}
 .devcard .note{margin:14px 0 0;font-size:11px;line-height:1.85;color:#9db6c7}
 .devcard .pbtn{display:block;margin:18px auto 0}
+.devacts{display:flex;gap:10px;justify-content:center;margin-top:18px;flex-wrap:wrap}
+.devacts .pbtn{margin:0;padding:11px 18px;font-size:11px}
 @media(max-width:760px){.planes{grid-template-columns:1fr;gap:9px}.card{display:grid;grid-template-columns:112px 1fr;gap:4px 12px;padding:10px}.card canvas{grid-row:span 4;height:92px}.card h3{margin:0}.card .en2{margin:2px 0}.card p{min-height:0;font-size:10px}.stats{margin-top:4px}.footer{justify-content:center}#startBtn{width:100%}.keys{font-size:10px}}
 
 /* ---------- 平板触摸 UI：由 JS 的 body.touchui 驱动，不依赖 pointer:coarse 媒体查询 ---------- */
@@ -199,7 +201,10 @@ body.touchui #rotateTip{display:block}
     <h2>设备自检 / DEVICE CHECK</h2>
     <table id="devBody"></table>
     <p class="note" id="devNote"></p>
-    <button class="pbtn" id="devClose">关闭</button>
+    <div class="devacts">
+      <button class="pbtn" id="devCopyBtn">复制诊断信息</button>
+      <button class="pbtn" id="devClose">关闭</button>
+    </div>
   </div>
 </div>
 
@@ -3894,6 +3899,7 @@ function loop(t){
 }
 
 /* ---------------- UI ---------------- */
+let devRows=[];
 function updateDev(){
   const esc=s=>String(s).replace(/[&<>]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[ch]));
   const rows=[
@@ -3919,6 +3925,7 @@ function updateDev(){
     ['实时帧率（当前场景）',state.fps+' FPS'],
     ['URL 覆盖','?gl=0 强制2D / ?gl=1 强制WebGL / ?lite=1 低配 / ?q=0.4 画质']
   ];
+  devRows=rows;
   $('#devShort').textContent=(IN_WECHAT?'微信 ':'')+(CAP.webgl?'WebGL '+CAP.webgl:'WebGL 不可用')+' · '+
     (CAP.software?'软件渲染':'硬件加速')+' · 地形 '+(ACTIVE_GL_SCENE?'全GL':(ACTIVE_GL_TERR?'GPU':'2D'))+
     ' · 机体 '+(ACTIVE_GL_PLANE?'GPU':'2D')+' · 档位 '+PERF.tier+':'+PERF_TIERS[PERF.tier].name+
@@ -3932,9 +3939,13 @@ function updateDev(){
       (CAP.software?'WebGL 上下文可创建但为软件后端，地形保持 Canvas 2D。':'检测到硬件 GPU，按帧率动态调整分辨率与几何量。'))+
     ' 当前 '+PERF_TIERS[PERF.tier].name+'档：DPR≤'+PERF.dprCap+'，地形步数'+glSteps+'，体块距离'+SOLID_REACH+'m，材质'+(PERF.materialOn?'开':'关')+'。'+
     ' 飞行中按 暂停 → 设备自检（或键盘 I）可查看飞行帧率；选机菜单的自检只代表菜单背景负载。'+
+    ' 点「复制诊断信息」可把以上数据与完整诊断一起复制，直接粘贴发我。'+
     ' 若仍偏卡可在网址后加 ?tier=0 强制保底，或 ?gl=0 强制 2D；恢复自动档用 ?auto=1。';
 }
-function openDev(){updateDev();$('#devPanel').classList.remove('hide');}
+function openDev(){
+  const m=$('#devManual');if(m)m.remove();
+  updateDev();$('#devPanel').classList.remove('hide');
+}
 // 微信真机可在调试控制台执行 __SKYBOUND_DIAG__() 复制完整状态，便于定位卡顿来源
 window.__SKYBOUND_DIAG__=()=>({
   ua:UA,wechat:IN_WECHAT,engine:WEBVIEW_ENGINE,webgl:CAP.webgl,renderer:CAP.renderer,software:CAP.software,
@@ -3943,6 +3954,50 @@ window.__SKYBOUND_DIAG__=()=>({
   sceneGL:ACTIVE_GL_SCENE,terrainGL:ACTIVE_GL_TERR,planeGL:ACTIVE_GL_PLANE,reason:GL_REASON,
   assets:{sky:!!ASSETS.sky,ground:!!ASSETS.ground,plane:!!ASSETS.plane,mat:!!ASSETS.mat,matPending:ASSETS.matPending},bootMs:CAP.bootMs
 });
+// 一键复制：自检表全文 + 完整诊断 JSON + 页面地址 + 时间，微信 WebView 三级兜底
+function devReport(){
+  const lines=['=== Skybound 设备自检 ===','时间：'+new Date().toLocaleString('zh-CN'),'页面：'+location.href,''];
+  for(const [k,v] of devRows)lines.push(k+'：'+v);
+  lines.push('','=== 诊断 JSON ===',JSON.stringify(window.__SKYBOUND_DIAG__()));
+  return lines.join('\n');
+}
+async function copyDevText(text){
+  // 1) 安全上下文下的现代 Clipboard API（Pages 为 HTTPS）
+  try{
+    if(window.isSecureContext!==false&&navigator.clipboard&&navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(text);return true;
+    }
+  }catch(_){}
+  // 2) 微信 XWeb / 老内核：textarea + execCommand 兜底
+  try{
+    const ta=document.createElement('textarea');
+    ta.value=text;ta.setAttribute('readonly','');
+    ta.style.cssText='position:fixed;left:-9999px;top:0;opacity:0;font-size:16px';
+    document.body.appendChild(ta);
+    ta.focus();ta.select();ta.setSelectionRange(0,text.length);
+    const ok=document.execCommand('copy');
+    document.body.removeChild(ta);
+    if(ok)return true;
+  }catch(_){}
+  return false;
+}
+function showManualCopy(text){
+  let box=$('#devManual');
+  if(!box){
+    box=document.createElement('div');box.id='devManual';box.style.marginTop='12px';
+    document.querySelector('.devcard').appendChild(box);
+  }
+  box.innerHTML='<div style="font-size:11px;color:#ffc58a;line-height:1.7">自动复制未成功，请长按下方文本框全选后复制：</div>'+
+    '<textarea readonly style="width:100%;height:130px;margin-top:6px;background:#08131f;color:#c9f5ea;border:1px solid rgba(130,220,205,.35);border-radius:8px;padding:8px;font-size:11px;font-family:ui-monospace,Consolas,monospace"></textarea>';
+  const ta=box.querySelector('textarea');ta.value=text;ta.focus();ta.select();
+  toast('请长按文本框全选复制');
+}
+$('#devCopyBtn').onclick=async e=>{
+  e.stopPropagation();
+  const text=devReport();
+  if(await copyDevText(text))toast('诊断信息已复制 · 可直接粘贴发我');
+  else showManualCopy(text);
+};
 $('#devBtn').onclick=e=>{e.stopPropagation();openDev();};
 $('#devPauseBtn').onclick=e=>{e.stopPropagation();openDev();};
 $('#devClose').onclick=()=>$('#devPanel').classList.add('hide');

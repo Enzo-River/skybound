@@ -838,7 +838,24 @@ if(AUTO){
    真实比例网格 / 后上方追尾相机 / 平滑顶点法线 / Blinn-Phong + 半球环境光
    + 菲涅尔边缘光 / 可动副翼·升降舵·方向舵 / 可收放起落架 / 旋转螺旋桨
    局部坐标：x 右、y 上、z 前（机头 +z）                                   */
-const P3D={cache:{}};
+const P3D={cache:{},scratch:{}};
+// 机体软光栅对象池：面网格是静态的，逐帧复用每个面的 view 坐标/顶点色/屏幕点/累加器，
+// 避免几百面 × 每顶点的小数组分配触发 GC 尖峰。所有数值计算与原实现逐运算一致。
+function planePool(F,id){
+  let it=P3D.scratch[id];
+  if(it&&it.length===F.length)return it;
+  it=new Array(F.length);
+  for(let i=0;i<F.length;i++){
+    const n=F[i].v.length,e={vv:new Array(n),cols:new Array(n),pts:new Array(n),
+      cen:[0,0,0],navg:[0,0,0],glass:false,flat:false,z:0};
+    for(let j=0;j<n;j++){e.vv[j]=[0,0,0];e.cols[j]=[0,0,0];e.pts[j]=[0,0];}
+    it[i]=e;
+  }
+  P3D.scratch[id]=it;return it;
+}
+const V3A=[0,0,0],V3B=[0,0,0],V3C=[0,0,0];
+function vSetNorm(a,x,y,z){const l=Math.hypot(x,y,z)||1;a[0]=x/l;a[1]=y/l;a[2]=z/l;return a;}
+const MIXA=[0,0,0],MIXB=[0,0,0];
 // 极致细节：非低配档启用高细分网格与表面细节；低配档沿用精简网格保帧率
 const DETAIL=!LITE;
 const MATC={
@@ -1085,19 +1102,46 @@ function renderPlane3D(c,cw,ch,id,paintIdx,o){
     return q;
   };
   const F3=Math.min(cw,ch)*(o.focal||.54),oy=(o.cy===undefined?.78:o.cy)*ch;
-  const list=[];
-  for(const face of F){
+  const IT=planePool(F,id),list=P3D.scratch.list||(P3D.scratch.list=[]);list.length=0;
+  const camX=cam[0],camY=cam[1],camZ=cam[2],
+        rx=rgt[0],ry=rgt[1],rz=rgt[2],ux=upv[0],uy=upv[1],uz=upv[2];
+  for(let fi=0;fi<F.length;fi++){
+    const face=F[fi];
     if(face.g==='gear'&&gear<.12)continue;
-    const vv=face.v.map(p=>toView(rotP(def(p,face.g))));
-    if(vv.some(v=>v[2]<.7))continue;
-    const cen=[0,0,0];for(const v of vv)for(let k=0;k<3;k++)cen[k]+=v[k]/vv.length;
-    const Vdir=vNorm([-cen[0],-cen[1],-cen[2]]),H=vNorm(vAdd(Lv,Vdir));
+    const it=IT[fi],vv=it.vv;
+    for(let i=0;i<vv.length;i++){
+      const p=face.v[i],out=vv[i];
+      // def → rotP → toView 内联，写入预分配槽位（运算顺序与原实现一致）
+      let x=p[0],y=p[1],z=p[2];
+      if(face.g==='ail')y+=(z-.35)*ail;
+      else if(face.g==='elev')y+=(z+3.4)*ele;
+      else if(face.g==='rud')x+=(z+4.1)*rud;
+      if(face.g==='gear')y=-.28+(y+.28)*gear;
+      const x1=x*cyw+z*syw,z1=-x*syw+z*cyw;
+      const y2=y*cxp-z1*sxp,z2=y*sxp+z1*cxp;
+      const wx=x1*czr-y2*szr,wy=x1*szr+y2*czr;
+      const dx=wx-camX,dy=wy-camY,dz=z2-camZ;
+      out[0]=dx*rx+dy*ry+dz*rz;
+      out[1]=dx*ux+dy*uy+dz*uz;
+      out[2]=dx*fwd[0]+dy*fwd[1]+dz*fwd[2];
+    }
+    let hidden=false;for(let i=0;i<vv.length;i++)if(vv[i][2]<.7){hidden=true;break;}
+    if(hidden)continue;
+    const cen=it.cen;cen[0]=cen[1]=cen[2]=0;
+    for(const v of vv)for(let k=0;k<3;k++)cen[k]+=v[k]/vv.length;
+    const Vdir=vSetNorm(V3A,-cen[0],-cen[1],-cen[2]);
+    const H=vSetNorm(V3B,Lv[0]+Vdir[0],Lv[1]+Vdir[1],Lv[2]+Vdir[2]);
     const base=COL[face.m]||COL.body,glass=face.m==='glass';
     const isMetal=face.m==='metal'||face.m==='edge'||face.m==='seam';
-    let navg=[0,0,0];const cols=[];
+    const navg=it.navg,cols=it.cols;navg[0]=navg[1]=navg[2]=0;
     for(let i=0;i<face.vn.length;i++){
-      const rp=rotP(face.vn[i]),vn=vNorm([vDot(rp,rgt),vDot(rp,upv),vDot(rp,fwd)]);
-      navg=vAdd(navg,vn);
+      const q=face.vn[i];
+      const ax=q[0]*cyw+q[2]*syw,az=-q[0]*syw+q[2]*cyw;
+      const by=q[1]*cxp-az*sxp,bz=q[1]*sxp+az*cxp;
+      const nx0=ax*czr-by*szr,ny0=ax*szr+by*czr;
+      // rotP(face.vn[i]) → vNorm([dot(rgt),dot(upv),dot(fwd)])
+      const vn=vSetNorm(V3C,nx0*rx+ny0*ry+bz*rz,nx0*ux+ny0*uy+bz*uz,nx0*fwd[0]+ny0*fwd[1]+bz*fwd[2]);
+      navg[0]+=vn[0];navg[1]+=vn[1];navg[2]+=vn[2];
       const ndv=Math.max(0,vDot(vn,Vdir)),ndh=Math.max(0,vDot(vn,H));
       const d=Math.max(0,vDot(vn,Lv));
       const amb=.20+.30*Math.max(0,vn[1]);
@@ -1117,13 +1161,12 @@ function renderPlane3D(c,cw,ch,id,paintIdx,o){
         rr=lerp(REFL_GND[0],REFL_SKY[0],up);rg=lerp(REFL_GND[1],REFL_SKY[1],up);rb=lerp(REFL_GND[2],REFL_SKY[2],up);
         sp=sp1+sp2;
       }
-      cols.push([
-        clamp(base[0]*diff+rr*reflAmt+sp*255,0,255),
-        clamp(base[1]*diff+rg*reflAmt+sp*250,0,255),
-        clamp(base[2]*diff+rb*reflAmt+sp*242,0,255)
-      ]);
+      const co=cols[i];
+      co[0]=clamp(base[0]*diff+rr*reflAmt+sp*255,0,255);
+      co[1]=clamp(base[1]*diff+rg*reflAmt+sp*250,0,255);
+      co[2]=clamp(base[2]*diff+rb*reflAmt+sp*242,0,255);
     }
-    navg=vNorm(navg);
+    vSetNorm(navg,navg[0],navg[1],navg[2]);
     if(vDot(navg,Vdir)<-.03&&!glass)continue;
     const flat=face.sf>0;
     // 平坦蒙皮统一为单一亮度，避免逐顶点差异形成假方格
@@ -1141,15 +1184,19 @@ function renderPlane3D(c,cw,ch,id,paintIdx,o){
         cols[i][2]=clamp(B-tint*26,0,255);
       }
     }
-    const pts=vv.map(v=>[cw*.5+v[0]*F3/v[2],oy-v[1]*F3/v[2]]);
+    const pts=it.pts;
+    for(let i=0;i<vv.length;i++){
+      const v=vv[i],q=pts[i];
+      q[0]=cw*.5+v[0]*F3/v[2];q[1]=oy-v[1]*F3/v[2];
+    }
     // 顶点微量外扩，用重叠代替描边来消除抗锯齿缝隙（不产生线框感）
     let mx=0,my=0;for(const q of pts){mx+=q[0];my+=q[1];}mx/=pts.length;my/=pts.length;
     for(const q of pts){q[0]=mx+(q[0]-mx)*1.022;q[1]=my+(q[1]-my)*1.022;}
-    list.push({pts,cols,glass,flat,z:cen[2]});
+    it.glass=glass;it.flat=flat;it.z=cen[2];list.push(it);
   }
   list.sort((a,b)=>b.z-a.z);
   const css=c=>'rgb('+(c[0]|0)+','+(c[1]|0)+','+(c[2]|0)+')';
-  const mixC=(a,b,t)=>[lerp(a[0],b[0],t),lerp(a[1],b[1],t),lerp(a[2],b[2],t)];
+  const mixC=(a,b,t,o)=>{o[0]=lerp(a[0],b[0],t);o[1]=lerp(a[1],b[1],t);o[2]=lerp(a[2],b[2],t);return o;};
   for(const it of list){
     c.beginPath();c.moveTo(it.pts[0][0],it.pts[0][1]);
     for(let i=1;i<it.pts.length;i++)c.lineTo(it.pts[i][0],it.pts[i][1]);
@@ -1162,8 +1209,8 @@ function renderPlane3D(c,cw,ch,id,paintIdx,o){
     }
     const p0=it.pts[iMin],p1=it.pts[iMax];
     if(it.flat||it.glass||Math.hypot(p1[0]-p0[0],p1[1]-p0[1])<=1.5){
-      const av=mixC(it.cols[0],it.cols[it.cols.length-1],.5);
-      c.fillStyle=css(it.flat?mixC(it.cols[iMin],it.cols[iMax],.5):av);
+      const av=mixC(it.cols[0],it.cols[it.cols.length-1],.5,MIXA);
+      c.fillStyle=css(it.flat?mixC(it.cols[iMin],it.cols[iMax],.5,MIXB):av);
     }else{
       const g=c.createLinearGradient(p0[0],p0[1],p1[0],p1[1]);
       g.addColorStop(0,css(it.cols[iMin]));g.addColorStop(1,css(it.cols[iMax]));

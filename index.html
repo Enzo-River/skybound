@@ -623,10 +623,11 @@ function cloudFbm(x,y){
   return s/n;
 }
 function buildClouds(){
-  const cw=1024,ch=256,c=document.createElement('canvas');c.width=cw;c.height=ch;
+  // 贴图分辨率减半，但 fbm 采样坐标等比放大 2 倍，云图案与原 1024×256 完全一致
+  const cw=512,ch=128,SS=2,c=document.createElement('canvas');c.width=cw;c.height=ch;
   const cc=c.getContext('2d'),id=cc.createImageData(cw,ch),buf=new Uint32Array(id.data.buffer);
   for(let y=0;y<ch;y++)for(let x=0;x<cw;x++){
-    const n=cloudFbm(x,y),v=y/ch;
+    const n=cloudFbm(x*SS,y*SS),v=y/ch;
     const a=smoothstep(.42,.66,n)*Math.pow(Math.sin(Math.PI*v),.65);
     const sh=228-(1-n)*58+(1-v)*16;
     const r=clamp(sh+7,0,255)|0,g=clamp(sh+10,0,255)|0,b=clamp(sh+16,0,255)|0;
@@ -2806,12 +2807,16 @@ function buildSceneSprites(horizon,F,cy,sy,cyw){
 let off=null,offCtx=null,terrImg=null,terrU32=null,depthBuf=null,cloudTexReady=false;
 let RW=0,RH=0,focalOff=0,focalMain=0,skyHorizon=0,drawH=0;
 const FOV=78*Math.PI/180, ZFAR=2300;
+// 天空是低频内容（渐变 / 照片云 / 光晕），单独按较低物理分辨率渲染，
+// 由 CSS 拉伸铺满；填充量降到约 42%，对带宽受限的移动 GPU 收益最直接。
+const SKY_RENDER_SCALE=.65;
 
 function resize(){
   DPR=Math.min(devicePixelRatio||1,LITE?1:(PERF.dprCap||2));
   W=Math.round(innerWidth*DPR);H=Math.round(innerHeight*DPR);
   canvas.width=W;canvas.height=H;canvas.style.width=innerWidth+'px';canvas.style.height=innerHeight+'px';
-  skyCanvas.width=W;skyCanvas.height=H;skyCanvas.style.width=innerWidth+'px';skyCanvas.style.height=innerHeight+'px';
+  skyCanvas.width=Math.round(W*SKY_RENDER_SCALE);skyCanvas.height=Math.round(H*SKY_RENDER_SCALE);
+  skyCanvas.style.width=innerWidth+'px';skyCanvas.style.height=innerHeight+'px';
   S=Math.min(W/1280,H/720);
   // HUD 以 CSS 像素为基准限幅后再乘 DPR：高 DPR 平板上仪表才不会缩成小字
   const cssS=Math.min(innerWidth/1280,innerHeight/720);
@@ -3370,21 +3375,28 @@ function drawSky(c){
       const cw=W*1.15,ch=H*.30;
       const off=((-state.yaw*focalMain*L.speed*.5-travel*L.speed*.035+drift*L.speed)%cw+cw)%cw;
       const yy=skyH+L.y*H-ch*.5;
+      // 视口在 drawSky 坐标系里是 [-W/2, W/2]；跳过完全落在屏外的平铺贴图
+      const drawClouds=img=>{
+        for(let x=-cw*1.5+off;x<cw*1.5;x+=cw){
+          if(x>W*.5||x+cw< -W*.5)continue;
+          c.drawImage(img,x,yy,cw,ch);
+        }
+      };
       const a=L.a*(.34+cl*.85)*(ASSETS.sky?.38:1); // 云量→浓度（真实天空上只留动态薄云）
       // 阴雨用冷灰云替代白云；过渡期两张按 sun 交叉淡入淡出
       const dark=clamp((.86-WX.sun)/.55,0,1);
       if(dark<.99){
         c.globalAlpha=a*(1-dark);
-        for(let x=-cw*1.5+off;x<cw*1.5;x+=cw)c.drawImage(cloudTex,x,yy,cw,ch);
+        drawClouds(cloudTex);
       }
       if(dark>.01&&cloudDark){
         c.globalAlpha=a*dark;
-        for(let x=-cw*1.5+off;x<cw*1.5;x+=cw)c.drawImage(cloudDark,x,yy,cw,ch);
+        drawClouds(cloudDark);
       }
       c.globalAlpha=a;
       if(warm>.01&&cloudWarm){
         c.globalCompositeOperation='lighter';c.globalAlpha=a*warm;
-        for(let x=-cw*1.5+off;x<cw*1.5;x+=cw)c.drawImage(cloudWarm,x,yy,cw,ch);
+        drawClouds(cloudWarm);
         c.globalCompositeOperation='source-over';
       }
     }
@@ -3820,7 +3832,7 @@ function render(dt){
     if(glScene){
       // 全 GL 场景：地形+地物已直上 #scene；天空画到 #sky；滚转用 CSS transform 统一
       sceneCanvas.style.transform='rotate('+(-state.roll)+'rad)';
-      skyCtx.setTransform(1,0,0,1,0,0);
+      skyCtx.setTransform(SKY_RENDER_SCALE,0,0,SKY_RENDER_SCALE,0,0);
       skyCtx.fillStyle='#0a1826';skyCtx.fillRect(0,0,W,H);
       skyCtx.save();
       skyCtx.translate(W/2,H/2);

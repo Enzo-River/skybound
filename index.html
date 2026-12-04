@@ -803,9 +803,21 @@ const PERF_TIERS=[
   {name:'高清',q:1.30,dpr:2,rw:940,steps:112,reach:470,clouds:3,rain:210,mat:true,gl:true}
 ];
 const PERF_PROTECT_MS=1400,PERF_COOLDOWN_MS=1800,PERF_WIN_MS=1200;
+// 分段计时探针：指数平均，仅几个时间戳，本身开销可忽略；用于真机定位 50ms 花在哪
+const PROF={n:0,terr:0,solidB:0,solidD:0,sprB:0,sprD:0,scene:0,hud:0,total:0};
+function profAdd(k,v){if(k==='n')return;PROF[k]+=v;}
+function profFlush(){PROF.n++;return PROF.n>=20;}
+function profReset(){for(const k of ['terr','solidB','solidD','sprB','sprD','scene','hud','total'])PROF[k]=0;PROF.n=0;}
+function profRead(){
+  const n=PROF.n||1;
+  return {samples:n,terrain:+(PROF.terr/n).toFixed(1),solidBuild:+(PROF.solidB/n).toFixed(1),
+    solidDraw:+(PROF.solidD/n).toFixed(1),spriteBuild:+(PROF.sprB/n).toFixed(1),
+    spriteDraw:+(PROF.sprD/n).toFixed(1),scene:+(PROF.scene/n).toFixed(1),hud:+(PROF.hud/n).toFixed(1),
+    total:+(PROF.total/n).toFixed(1)};
+}
 const PERF={tier:QS.has('tier')?clamp(parseInt(QS.get('tier'))||0,0,3):(LITE?1:2),
   auto:!QS.has('tier'),lowT:0,lastDrop:0,protectUntil:0,drops:[],
-  win:[],p50:0,p95:0,samples:0};
+  win:[],p50:0,p95:0,samples:0,prof:profRead()};
 // 地形 shader 只在「确认为硬件 GPU + 非低配」时启用；飞机 GL 负载极小，软件后端也可跑
 const WANT_GL_SCENE=GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>=2&&!CAP.software&&!LITE&&CAP.cores>=4);
 const WANT_GL_TERR=!WANT_GL_SCENE&&(GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>0&&!CAP.software&&!LITE&&CAP.cores>=4));
@@ -2399,6 +2411,7 @@ function resizeSceneGL(){
 }
 function renderSceneGL(){
   const g=scGL;if(!g||!scOK||!ACTIVE_GL_SCENE)return false;
+  const _t0=performance.now();
   try{
     const horizon=RH*.5+Math.tan(state.pitch)*focalOff;
     const sy=Math.sin(state.yaw),cyw=Math.cos(state.yaw);
@@ -2429,8 +2442,10 @@ function renderSceneGL(){
     // 拟真材质只在标准/高清画质启用；流畅档与 2D 回退保持旧渲染
     g.uniform1f(scU.uReal,realOn()?1:0);
     g.drawArrays(g.TRIANGLE_STRIP,0,4);
+    const _t1=performance.now();
     // --- 近景拟真 3D 体块（房屋/教堂/树，带法线光照与深度）---
     const solidN=buildSceneSolids(horizon,focalOff,state.y,sy,cyw);
+    const _sB=performance.now();
     if(solidN){
       g.useProgram(scSolidProg);
       g.bindBuffer(g.ARRAY_BUFFER,scSolidBuf);
@@ -2461,8 +2476,10 @@ function renderSceneGL(){
       }
       g.drawArrays(g.TRIANGLES,0,solidN);
     }
+    const _t2=performance.now();
     // --- 地物 sprite（带深度，硬件遮挡）---
     const n=buildSceneSprites(horizon,focalOff,state.y,Math.sin(state.yaw),Math.cos(state.yaw));
+    const _pB=performance.now();
     if(n){
       g.useProgram(scSprProg);
       g.bindBuffer(g.ARRAY_BUFFER,scSprBuf);
@@ -2487,6 +2504,9 @@ function renderSceneGL(){
       g.drawArrays(g.TRIANGLES,0,n*6);
       g.depthMask(true);g.disable(g.BLEND);
     }
+    const _t3=performance.now();
+    profAdd('terr',_t1-_t0);profAdd('solidB',_sB-_t1);profAdd('solidD',_t2-_sB);
+    profAdd('sprB',_pB-_t2);profAdd('sprD',_t3-_pB);
     return true;
   }catch(e){
     ACTIVE_GL_SCENE=false;scOK=false;GL_REASON='scene-draw-fail:'+String(e.message||e).slice(0,80);
@@ -3825,6 +3845,7 @@ function drawCrashFX(c){
 
 /* ---------------- 主渲染 ---------------- */
 function render(dt){
+  const _r0=performance.now();
   skyHorizon=Math.tan(state.pitch)*focalMain;
   let glScene=false;
   if(ACTIVE_GL_SCENE){
@@ -3859,6 +3880,7 @@ function render(dt){
     ctx.setTransform(1,0,0,1,0,0);
     ctx.clearRect(0,0,W,H);
   }
+  const _r1=performance.now();
   // 机身 / 座舱框固定在屏幕坐标系（不随画面滚转二次平移）
   if(state.mode==='fly'||state.mode==='crash'){
     if(state.view==='chase')drawAircraft3rd(ctx);
@@ -3871,6 +3893,8 @@ function render(dt){
     drawHUD(ctx,dt);
     drawCrashFX(ctx);
   }
+  profAdd('scene',_r1-_r0);profAdd('hud',performance.now()-_r1);
+  profAdd('total',performance.now()-_r0);
 }
 
 let lastT=0,fpsAcc=0,fpsN=0;
@@ -3880,6 +3904,7 @@ function loop(t){
   const dt=Math.min(.05,raw||.016);
   if(!(AUTO&&QS.has('freeze'))&&state.mode!=='pause')update(dt);
   render(dt);
+  if(profFlush()){PERF.prof=profRead();profReset();}
   // 用真实帧间隔统计 FPS，不用被 dt 截断后的值，否则 20fps 以下会被误判成 20fps
   const nowMs=performance.now();
   PERF.win.push([nowMs,Math.min(raw,.25)*1000]);
@@ -3948,6 +3973,7 @@ function updateDev(){
     ['性能档位',PERF.tier+' / '+PERF_TIERS[PERF.tier].name+(PERF.auto?'（自动降级开启）':'（固定档位）')],
     ['降级记录',PERF.drops.length?PERF.drops.map(d=>d[0]).join(' → '):'无'],
     ['帧时 p50 / p95',PERF.samples?(PERF.p50.toFixed(1)+' / '+PERF.p95.toFixed(1)+' ms · '+PERF.samples+' 帧窗口'):'采样中'],
+    ['分段耗时 ms',(()=>{const p=PERF.prof;return '场景 '+p.scene+'（地形 '+p.terrain+' / 体块生成 '+p.solidBuild+' / 绘制 '+p.solidDraw+' / sprite生成 '+p.spriteBuild+' / 绘制 '+p.spriteDraw+'）· HUD '+p.hud+' · 合计 '+p.total+' · '+p.samples+'帧';})()],
     ['降档冷却',PERF.lastDrop?(Math.max(0,PERF_COOLDOWN_MS-(performance.now()-PERF.lastDrop))/1000).toFixed(1)+' s':'就绪'],
     ['渲染画质',state.quality.toFixed(2)+' → '+RW+'×'+RH+' · DPR '+DPR+' · 步数 '+glSteps+' · 体块 '+SOLID_REACH+'m'],
     ['材质纹理',ASSETS.mat?'已加载':(ASSETS.matPending?'后台加载中':'程序化 / 未启用')],
@@ -3973,6 +3999,7 @@ function updateDev(){
     ' 当前 '+PERF_TIERS[PERF.tier].name+'档：DPR≤'+PERF.dprCap+'，地形步数'+glSteps+'，体块距离'+SOLID_REACH+'m，材质'+(PERF.materialOn?'开':'关')+'。'+
     ' 降档看 1.2 秒窗口的 p95 帧时（尖峰 0.8 秒触发）或平均 FPS（1.2 秒触发），保护期 1.4 秒、冷却 1.8 秒。'+
     ' 飞行中按 暂停 → 设备自检（或键盘 I）可查看飞行帧率；选机菜单的自检只代表菜单背景负载。'+
+    ' 分段耗时是 CPU 侧 20 帧滚动均值；WebGL 绘制为异步提交，地形项偏低不代表 GPU 不耗时，需结合总帧时判断。'+
     ' 点「复制诊断信息」可把以上数据与完整诊断一起复制，直接粘贴发我。'+
     ' 若仍偏卡可在网址后加 ?tier=0 强制保底，或 ?gl=0 强制 2D；恢复自动档用 ?auto=1。';
 }
@@ -3987,6 +4014,7 @@ window.__SKYBOUND_DIAG__=()=>({
   drops:PERF.drops.slice(),steps:glSteps,solidReach:SOLID_REACH,materials:PERF.materialOn,
   frame:{p50:+PERF.p50.toFixed(1),p95:+PERF.p95.toFixed(1),samples:PERF.samples,
          cooldownMs:Math.max(0,Math.round(PERF_COOLDOWN_MS-(performance.now()-PERF.lastDrop)))},
+  prof:PERF.prof,
   sceneGL:ACTIVE_GL_SCENE,terrainGL:ACTIVE_GL_TERR,planeGL:ACTIVE_GL_PLANE,reason:GL_REASON,
   assets:{sky:!!ASSETS.sky,ground:!!ASSETS.ground,plane:!!ASSETS.plane,mat:!!ASSETS.mat,matPending:ASSETS.matPending},bootMs:CAP.bootMs
 });

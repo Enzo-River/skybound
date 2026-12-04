@@ -3544,13 +3544,23 @@ function drawWeather(c,dt){
   c.fillStyle=`rgba(32,44,58,${(r*.08).toFixed(3)})`;c.fillRect(0,0,W,H);
   c.restore();
 }
+// 镜头暗角渐变缓存：只依赖 W/H，避免每帧全屏 createRadialGradient + fillRect（2D 路径 hud 大头）
+let vigCanvas=null,vigW=0,vigH=0;
+function drawVignette(c){
+  if(!vigCanvas){vigCanvas=document.createElement('canvas');vigW=0;vigH=0;}
+  if(vigW!==W||vigH!==H){
+    vigCanvas.width=W;vigCanvas.height=H;vigW=W;vigH=H;
+    const vc=vigCanvas.getContext('2d');
+    const vg=vc.createRadialGradient(W/2,H/2,Math.min(W,H)*.34,W/2,H/2,Math.max(W,H)*.76);
+    vg.addColorStop(0,'rgba(4,14,22,0)');vg.addColorStop(1,'rgba(4,14,22,.30)');
+    vc.fillStyle=vg;vc.fillRect(0,0,W,H);
+  }
+  c.drawImage(vigCanvas,0,0);
+}
 function drawHUD(c,dt){
   const p=PLANES[state.plane],u=HU;
   c.save();
-  // 镜头暗角：亮天空下让仪表保持可读，同时增加真实镜头感
-  const vg=c.createRadialGradient(W/2,H/2,Math.min(W,H)*.34,W/2,H/2,Math.max(W,H)*.76);
-  vg.addColorStop(0,'rgba(4,14,22,0)');vg.addColorStop(1,'rgba(4,14,22,.30)');
-  c.fillStyle=vg;c.fillRect(0,0,W,H);
+  drawVignette(c);
   c.lineCap='round';c.lineJoin='round';
   const C='rgba(126,240,208,.88)',C2='rgba(126,240,208,.44)',AM='rgba(255,196,107,.9)';
   c.strokeStyle=C;c.fillStyle=C;c.lineWidth=Math.max(1,1.2*u);

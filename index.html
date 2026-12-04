@@ -1056,6 +1056,8 @@ function buildMesh(id,detail){
 
 function renderPlane3D(c,cw,ch,id,paintIdx,o){
   o=o||{};
+  // 保底档：机体光照跳过二次高光/菲涅尔/环境反射，只留单次高光+漫反射（标准/高清档路径不变）
+  const SIMPLE=PERF.tier===0;
   let F=P3D.cache[id];if(!F){F=buildMesh(id);P3D.cache[id]=F;}
   const paint=PAINTS[paintIdx]||PAINTS[0];
   const COL=Object.assign({},MATC,{body:hexRGB(paint.c),stripe:hexRGB(paint.a)});
@@ -1098,17 +1100,23 @@ function renderPlane3D(c,cw,ch,id,paintIdx,o){
       navg=vAdd(navg,vn);
       const ndv=Math.max(0,vDot(vn,Vdir)),ndh=Math.max(0,vDot(vn,H));
       const d=Math.max(0,vDot(vn,Lv));
-      // 双高光：锐利清漆层 + 宽柔金属底层
-      const sp1=Math.pow(ndh,46)*(glass?1.25:(isMetal?1.05:.55));
-      const sp2=Math.pow(ndh,9)*(isMetal?.26:.14);
       const amb=.20+.30*Math.max(0,vn[1]);
       const diff=amb+d*.92;
-      const fres=Math.pow(1-ndv,3);
-      // 半球环境反射：法线朝上取冷蓝天光，朝下取暖绿地反光
-      const up=clamp(vn[1]*.5+.5,0,1);
-      const reflAmt=(isMetal?.22:(glass?.30:.08))*(.35+fres*.9);
-      const rr=lerp(REFL_GND[0],REFL_SKY[0],up),rg=lerp(REFL_GND[1],REFL_SKY[1],up),rb=lerp(REFL_GND[2],REFL_SKY[2],up);
-      const sp=sp1+sp2;
+      let rr=0,rg=0,rb=0,reflAmt=0,sp;
+      if(SIMPLE){
+        // 保底档：单次高光即可，省掉 pow(ndh,9)、pow(1-ndv,3) 与三次环境反射 lerp
+        sp=Math.pow(ndh,46)*(glass?1.25:(isMetal?1.05:.55))*.86;
+      }else{
+        // 双高光：锐利清漆层 + 宽柔金属底层
+        const sp1=Math.pow(ndh,46)*(glass?1.25:(isMetal?1.05:.55));
+        const sp2=Math.pow(ndh,9)*(isMetal?.26:.14);
+        const fres=Math.pow(1-ndv,3);
+        // 半球环境反射：法线朝上取冷蓝天光，朝下取暖绿地反光
+        const up=clamp(vn[1]*.5+.5,0,1);
+        reflAmt=(isMetal?.22:(glass?.30:.08))*(.35+fres*.9);
+        rr=lerp(REFL_GND[0],REFL_SKY[0],up);rg=lerp(REFL_GND[1],REFL_SKY[1],up);rb=lerp(REFL_GND[2],REFL_SKY[2],up);
+        sp=sp1+sp2;
+      }
       cols.push([
         clamp(base[0]*diff+rr*reflAmt+sp*255,0,255),
         clamp(base[1]*diff+rg*reflAmt+sp*250,0,255),
@@ -2892,6 +2900,8 @@ function renderTerrain(){
 function renderTerrainCPU(){
   const buf=terrU32,db=depthBuf;
   buf.fill(0);db.fill(0);
+  // 保底档放宽 z 步进：远处有雾遮掩，采样减半肉眼几乎无差，CPU 光线投射省约一半迭代
+  const zStep=PERF.tier===0?.041:.0205;
   const cy=state.y,sy=Math.sin(state.yaw),cyw=Math.cos(state.yaw);
   const horizon=RH*.5+Math.tan(state.pitch)*focalOff;
   const fog=SK.fog,ti=SK.tint;
@@ -2942,7 +2952,7 @@ function renderTerrainCPU(){
         }
         yTop=syP;pr=cr;pg=cg;pb=cb;
       }
-      z+=1.05+z*.0205;
+      z+=1.05+z*zStep;
     }
   }
   offCtx.putImageData(terrImg,0,0);

@@ -789,7 +789,9 @@ const LITE=QS.has('lite')||
 /* ---------------- 性能自适应档位 ----------------
    微信 Android 走 XWeb（部分设备回退系统 WebView），UA/GPU 名称都不足以证明有
    硬件加速；因此按「帧率实测」逐级降载，而不是一次性把画质砍到低配。
-   降载顺序：DPR/渲染分辨率 → raymarch 步数与体块距离 → 材质/云/雨 → Canvas 2D。 */
+   降载顺序：DPR/渲染分辨率 → raymarch 步数与体块距离 → 材质/云/雨 → Canvas 2D。
+   触发判定用 1.2s 滑动窗口的 p95 帧时（尖峰 0.8s）+ 平均 FPS 兜底（1.2s），
+   取代原先"3.5s 保护 + 1.5s 低帧"的长等待，正常帧率下不触发。 */
 const UA=navigator.userAgent||'';
 const IN_WECHAT=/MicroMessenger/i.test(UA);
 const WEBVIEW_ENGINE=/XWEB\//i.test(UA)?'XWeb':(/TBS\//i.test(UA)?'X5/TBS':(IN_WECHAT?'微信内置':'标准浏览器'));
@@ -799,8 +801,10 @@ const PERF_TIERS=[
   {name:'标准',q:1.00,dpr:IN_WECHAT?1.25:1.5,rw:820,steps:88,reach:380,clouds:2,rain:150,mat:true,gl:true},
   {name:'高清',q:1.30,dpr:2,rw:940,steps:112,reach:470,clouds:3,rain:210,mat:true,gl:true}
 ];
+const PERF_PROTECT_MS=1400,PERF_COOLDOWN_MS=1800,PERF_WIN_MS=1200;
 const PERF={tier:QS.has('tier')?clamp(parseInt(QS.get('tier'))||0,0,3):(LITE?1:2),
-  auto:!QS.has('tier'),lowT:0,lastDrop:0,protectUntil:0,drops:[]};
+  auto:!QS.has('tier'),lowT:0,lastDrop:0,protectUntil:0,drops:[],
+  win:[],p50:0,p95:0,samples:0};
 // 地形 shader 只在「确认为硬件 GPU + 非低配」时启用；飞机 GL 负载极小，软件后端也可跑
 const WANT_GL_SCENE=GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>=2&&!CAP.software&&!LITE&&CAP.cores>=4);
 const WANT_GL_TERR=!WANT_GL_SCENE&&(GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>0&&!CAP.software&&!LITE&&CAP.cores>=4));
@@ -3865,15 +3869,30 @@ function loop(t){
   if(!(AUTO&&QS.has('freeze'))&&state.mode!=='pause')update(dt);
   render(dt);
   // 用真实帧间隔统计 FPS，不用被 dt 截断后的值，否则 20fps 以下会被误判成 20fps
+  const nowMs=performance.now();
+  PERF.win.push([nowMs,Math.min(raw,.25)*1000]);
+  if(PERF.win.length>240)PERF.win.shift();
   fpsAcc+=Math.min(raw,.25);fpsN++;
   if(fpsAcc>.5){
     state.fps=Math.round(fpsN/fpsAcc);fpsAcc=0;fpsN=0;
-    if(state.mode==='fly'&&PERF.auto&&PERF.tier>0&&performance.now()>PERF.protectUntil){
-      const limit=[18,20,24,28][PERF.tier],need=PERF.tier>=2?1.5:1.2;
-      if(state.fps<limit){
+    // 1.2s 滑动窗口的 p50/p95：p95 能捕捉"平均尚可但频繁掉帧"，平均 FPS 只作兜底
+    const cutoff=nowMs-PERF_WIN_MS;
+    while(PERF.win.length&&PERF.win[0][0]<cutoff)PERF.win.shift();
+    if(PERF.win.length>=6){
+      const v=PERF.win.map(x=>x[1]).sort((a,b)=>a-b);
+      PERF.samples=v.length;
+      PERF.p50=v[Math.floor(v.length*.5)];
+      PERF.p95=v[Math.min(v.length-1,Math.floor(v.length*.95))];
+    }
+    if(state.mode==='fly'&&PERF.auto&&PERF.tier>0&&nowMs>PERF.protectUntil){
+      const limit=[18,20,24,28][PERF.tier];
+      const spiky=PERF.p95>1000/limit*1.35;   // 窗口内 5% 的帧明显超时
+      const slow=state.fps<limit;              // 整体帧率低于档位目标
+      if(spiky||slow){
         PERF.lowT+=.5;
-        if(PERF.lowT>=need&&performance.now()-PERF.lastDrop>3200){
-          PERF.lastDrop=performance.now();PERF.lowT=0;setPerfTier(PERF.tier-1,true);
+        const need=spiky?.8:1.2;               // 卡顿尖峰比单纯低帧率更快触发
+        if(PERF.lowT>=need&&nowMs-PERF.lastDrop>PERF_COOLDOWN_MS){
+          PERF.lastDrop=nowMs;PERF.lowT=0;setPerfTier(PERF.tier-1,true);
         }
       }else PERF.lowT=0;
     }
@@ -3916,6 +3935,8 @@ function updateDev(){
     ['采样场景',state.mode==='fly'?'飞行中':(state.mode==='pause'?'飞行暂停（仍在渲染）':(state.mode==='crash'?'坠毁镜头':'选机菜单'))],
     ['性能档位',PERF.tier+' / '+PERF_TIERS[PERF.tier].name+(PERF.auto?'（自动降级开启）':'（固定档位）')],
     ['降级记录',PERF.drops.length?PERF.drops.map(d=>d[0]).join(' → '):'无'],
+    ['帧时 p50 / p95',PERF.samples?(PERF.p50.toFixed(1)+' / '+PERF.p95.toFixed(1)+' ms · '+PERF.samples+' 帧窗口'):'采样中'],
+    ['降档冷却',PERF.lastDrop?(Math.max(0,PERF_COOLDOWN_MS-(performance.now()-PERF.lastDrop))/1000).toFixed(1)+' s':'就绪'],
     ['渲染画质',state.quality.toFixed(2)+' → '+RW+'×'+RH+' · DPR '+DPR+' · 步数 '+glSteps+' · 体块 '+SOLID_REACH+'m'],
     ['材质纹理',ASSETS.mat?'已加载':(ASSETS.matPending?'后台加载中':'程序化 / 未启用')],
     ['地形后端',ACTIVE_GL_SCENE?'全 GL 场景（地形+地物直上屏）':(ACTIVE_GL_TERR?'WebGL 着色器（readPixels 回读）':'Canvas 2D 光线投射')],
@@ -3938,6 +3959,7 @@ function updateDev(){
     (LITE?'检测到低配触摸设备，从流畅档起步。':
       (CAP.software?'WebGL 上下文可创建但为软件后端，地形保持 Canvas 2D。':'检测到硬件 GPU，按帧率动态调整分辨率与几何量。'))+
     ' 当前 '+PERF_TIERS[PERF.tier].name+'档：DPR≤'+PERF.dprCap+'，地形步数'+glSteps+'，体块距离'+SOLID_REACH+'m，材质'+(PERF.materialOn?'开':'关')+'。'+
+    ' 降档看 1.2 秒窗口的 p95 帧时（尖峰 0.8 秒触发）或平均 FPS（1.2 秒触发），保护期 1.4 秒、冷却 1.8 秒。'+
     ' 飞行中按 暂停 → 设备自检（或键盘 I）可查看飞行帧率；选机菜单的自检只代表菜单背景负载。'+
     ' 点「复制诊断信息」可把以上数据与完整诊断一起复制，直接粘贴发我。'+
     ' 若仍偏卡可在网址后加 ?tier=0 强制保底，或 ?gl=0 强制 2D；恢复自动档用 ?auto=1。';
@@ -3951,6 +3973,8 @@ window.__SKYBOUND_DIAG__=()=>({
   ua:UA,wechat:IN_WECHAT,engine:WEBVIEW_ENGINE,webgl:CAP.webgl,renderer:CAP.renderer,software:CAP.software,
   cores:CAP.cores,mem:CAP.mem,dpr:DPR,render:RW+'x'+RH,fps:state.fps,tier:PERF.tier,tierName:PERF_TIERS[PERF.tier].name,
   drops:PERF.drops.slice(),steps:glSteps,solidReach:SOLID_REACH,materials:PERF.materialOn,
+  frame:{p50:+PERF.p50.toFixed(1),p95:+PERF.p95.toFixed(1),samples:PERF.samples,
+         cooldownMs:Math.max(0,Math.round(PERF_COOLDOWN_MS-(performance.now()-PERF.lastDrop)))},
   sceneGL:ACTIVE_GL_SCENE,terrainGL:ACTIVE_GL_TERR,planeGL:ACTIVE_GL_PLANE,reason:GL_REASON,
   assets:{sky:!!ASSETS.sky,ground:!!ASSETS.ground,plane:!!ASSETS.plane,mat:!!ASSETS.mat,matPending:ASSETS.matPending},bootMs:CAP.bootMs
 });
@@ -4069,7 +4093,7 @@ function enterFlight(restartMission){
   $('#menu').classList.add('hide');$('#result').classList.add('hide');$('#pause').classList.add('hide');
   enableTouchUI();
   state.mode='fly';resetFlight();
-  PERF.protectUntil=performance.now()+3500;PERF.lowT=0;
+  PERF.protectUntil=performance.now()+PERF_PROTECT_MS;PERF.lowT=0;
   if(restartMission&&state.flightMode==='mission'){
     startMission();
   }else{
@@ -4150,7 +4174,7 @@ async function loadMaterialAssets(){
 /* ---------------- 启动 ---------------- */
 async function boot(){
   setPerfTier(PERF.tier,false,false);
-  PERF.protectUntil=performance.now()+3500;
+  PERF.protectUntil=performance.now()+PERF_PROTECT_MS;
   resize();
   const prog=(msg,v)=>{$('#lst').textContent=msg;$('#lbar').style.width=Math.round(v*100)+'%';};
   prog('正在生成地形…',.02);
@@ -4177,7 +4201,7 @@ async function boot(){
   state.x=START.x;state.z=START.z;state.y=sampleH(START.x,START.z)+285;state.yaw=START.yaw;
   if(AUTO){
     state.mode='fly';resetFlight();
-    PERF.protectUntil=performance.now()+3500;PERF.lowT=0;
+    PERF.protectUntil=performance.now()+PERF_PROTECT_MS;PERF.lowT=0;
     if(QS.has('mission')){state.flightMode='mission';startMission();}
     enableTouchUI();
     if(QS.has('alt'))state.y=sampleH(state.x,state.z)+parseFloat(QS.get('alt'));

@@ -808,6 +808,10 @@ const PERF_TIERS=[
   {name:'高清',q:1.30,dpr:2,rw:940,steps:112,reach:470,clouds:3,rain:210,mat:true,gl:true}
 ];
 const PERF_PROTECT_MS=1400,PERF_COOLDOWN_MS=1800,PERF_WIN_MS=1200;
+// 微信 XWeb + Adreno 上三层 canvas 合成实测多花 25~46ms，JS 仅 4~8ms；
+// 因此 XWeb 默认不吃 GL 场景，走 2D 光线投射（离屏 GL 机体不参与合成，仍保留）。
+// ?gl=1 可显式强制 GL 场景做对比。定义需早于 PERF 起步档位判定。
+const XWEB_2D=IN_WECHAT&&WEBVIEW_ENGINE==='XWeb'&&GLMODE!=='1';
 // 分段计时探针：指数平均，仅几个时间戳，本身开销可忽略；用于真机定位 50ms 花在哪
 const PROF={n:0,upd:0,terr:0,solidB:0,solidD:0,sprB:0,sprD:0,scene:0,plane:0,weather:0,hudCore:0,hud:0,total:0};
 function profAdd(k,v){if(k==='n')return;PROF[k]+=v;}
@@ -821,16 +825,14 @@ function profRead(){
     weather:+(PROF.weather/n).toFixed(1),hudCore:+(PROF.hudCore/n).toFixed(1),hud:+(PROF.hud/n).toFixed(1),
     total:+(PROF.total/n).toFixed(1)};
 }
-const PERF={tier:QS.has('tier')?clamp(parseInt(QS.get('tier'))||0,0,3):(LITE?1:2),
-  auto:!QS.has('tier'),lowT:0,lastDrop:0,protectUntil:0,drops:[],
+// XWeb 2D 路径起步即流畅档：标准档 RW 819 在真机必然 23s 后降到流畅，
+// 直接起步省掉这段无谓抖动；其余设备仍从标准档起步。
+const PERF={tier:QS.has('tier')?clamp(parseInt(QS.get('tier'))||0,0,3):((LITE||XWEB_2D)?1:2),
+  auto:!QS.has('tier'),lowT:0,upT:0,lastDrop:0,protectUntil:0,drops:[],
   win:[],p50:0,p95:0,samples:0,prof:profRead()};
 // p50 帧间隔减去 JS 侧 update+render，剩余即合成/GPU 呈现/等待；仅作真机定位用
 function profGap(){const p=PERF.prof;return PERF.samples?+(Math.max(0,PERF.p50-p.update-p.total)).toFixed(1):0;}
 // 地形 shader 只在「确认为硬件 GPU + 非低配」时启用；飞机 GL 负载极小，软件后端也可跑
-// 微信 XWeb + Adreno 上三层 canvas（#sky/#scene/#game）合成实测要 25~46ms，
-// JS 只有 4~8ms；因此 XWeb 默认不吃 GL 场景，走 2D 光线投射（机体 GL 仍保留）。
-// ?gl=1 可显式强制 GL 场景用于对比测试。
-const XWEB_2D=IN_WECHAT&&WEBVIEW_ENGINE==='XWeb'&&GLMODE!=='1';
 const WANT_GL_SCENE=GLMODE==='1'||(!XWEB_2D&&GLMODE!=='0'&&CAP.webgl>=2&&!CAP.software&&!LITE&&CAP.cores>=4);
 const WANT_GL_TERR=!WANT_GL_SCENE&&(GLMODE==='1'||(!XWEB_2D&&GLMODE!=='0'&&CAP.webgl>0&&!CAP.software&&!LITE&&CAP.cores>=4));
 const WANT_GL_PLANE=GLMODE!=='0'&&CAP.webgl>0&&(GLMODE==='1'||!CAP.software);
@@ -2960,9 +2962,11 @@ function setPerfTier(tier,announce,doResize){
   glSteps=clamp(Math.round(T.steps*(state.quality>1.15?1.12:1)),24,128);
   SOLID_REACH=T.reach;
   if(tier===0){
-    // 保底档只留 #game 一层：关掉全 GL 场景/地形，也关掉离屏 WebGL 机体，
-    // 走 drawAircraft3rd 里现成的 2D renderPlane3D 回退，避免离屏 GL 渲染 + drawImage。
-    ACTIVE_GL_SCENE=false;ACTIVE_GL_TERR=false;ACTIVE_GL_PLANE=false;
+    // 保底档关掉全 GL 场景/地形（它们参与 canvas 合成，是真瓶颈）。
+    // 离屏 GL 机体不参与 DOM 合成：真机实测 0.4ms，远低于 2D 软光栅 9.3ms，
+    // 故 XWeb 下保留；仅在软件渲染等 GL 机体不可用时才走 2D 回退。
+    ACTIVE_GL_SCENE=false;ACTIVE_GL_TERR=false;
+    if(!XWEB_2D||!glPlaneOK)ACTIVE_GL_PLANE=false;
     GL_REASON=GL_REASON||'perf-tier-0';
   }
   if(announce&&old!==tier){
@@ -4040,7 +4044,9 @@ function loop(t){
     }
     if(state.mode==='fly'&&PERF.auto&&PERF.tier>0&&nowMs>PERF.protectUntil){
       const limit=[18,20,24,28][PERF.tier];
-      const spiky=PERF.p95>1000/limit*1.35;   // 窗口内 5% 的帧明显超时
+      // XWeb 2D 路径稳态 p95 实测 66.6ms，原 1.35×(67.5ms) 贴着阈值会误降级；
+      // 放宽到 1.7×(85ms)，真卡（p95>85ms）仍会降。
+      const spiky=PERF.p95>1000/limit*(XWEB_2D?1.7:1.35);   // 窗口内 5% 的帧明显超时
       const slow=state.fps<limit;              // 整体帧率低于档位目标
       if(spiky||slow){
         PERF.lowT+=.5;
@@ -4050,6 +4056,18 @@ function loop(t){
         }
       }else PERF.lowT=0;
     }
+    // 升档恢复：仅 XWeb 2D 路径、且已降到保底时启用。
+    // 连续 6 秒达标（p95 明显低于当前档阈值 + FPS 高于目标）才回升一级，
+    // 回滞设计避免刚升上去又因偶发尖峰降回来形成震荡。
+    if(state.mode==='fly'&&PERF.auto&&XWEB_2D&&PERF.tier>0&&PERF.tier<2&&nowMs>PERF.protectUntil){
+      const upLimit=[18,20,24,28][PERF.tier];
+      const healthy=PERF.samples>=12&&PERF.p95<1000/upLimit*1.05&&state.fps>upLimit*1.25;
+      PERF.upT=healthy?PERF.upT+.5:0;
+      if(PERF.upT>=6&&nowMs-PERF.lastDrop>Math.max(6000,PERF_COOLDOWN_MS*3)){
+        PERF.upT=0;PERF.lastDrop=nowMs;setPerfTier(PERF.tier+1,true);
+        PERF.protectUntil=nowMs+PERF_PROTECT_MS*2;
+      }
+    }else PERF.upT=0;
     if(typeof glGuard==='function')glGuard();
     if(AUTO&&!elDevPanel.classList.contains('hide'))diag.textContent=errLog+'FPS='+state.fps+' tier='+PERF.tier+':'+PERF_TIERS[PERF.tier].name+
       ' drops='+PERF.drops.map(d=>d[0]).join(',')+' objects='+objects.length+' RW='+RW+'x'+RH+
@@ -4116,6 +4134,7 @@ function updateDev(){
         (XWEB_2D?'微信 XWeb 下三层 canvas 合成开销过高，地形默认走 Canvas 2D；?gl=1 可强制 GL 对比。':'检测到硬件 GPU，按帧率动态调整分辨率与几何量。')))+
     ' 当前 '+PERF_TIERS[PERF.tier].name+'档：DPR≤'+PERF.dprCap+'，地形步数'+glSteps+'，体块距离'+SOLID_REACH+'m，材质'+(PERF.materialOn?'开':'关')+'。'+
     ' 降档看 1.2 秒窗口的 p95 帧时（尖峰 0.8 秒触发）或平均 FPS（1.2 秒触发），保护期 1.4 秒、冷却 1.8 秒。'+
+    (XWEB_2D?' XWeb 路径从流畅档起步、尖峰阈值放宽到 1.7×（真机稳态 p95 实测 66.6ms），保底档连续 6 秒达标会自动升回流畅档。':'')+
     ' 飞行中可直接点右上角「自检」按钮（或键盘 I）取飞行态帧率，不必暂停；选机菜单的自检只代表菜单背景负载。'+
     ' 分段耗时是 CPU 侧 20 帧滚动均值（更新+渲染）；外部＝p50 帧间隔−JS合计，代表合成/GPU 呈现/等待；WebGL 绘制为异步提交，地形项偏低不代表 GPU 不耗时。'+
     ' 点「复制诊断信息」可把以上数据与完整诊断一起复制，直接粘贴发我。'+
@@ -4350,9 +4369,11 @@ async function boot(){
   prog('真实素材已加载',.97);
   if(WANT_GL_SCENE)initSceneGL();
   else if(WANT_GL_TERR)initGLTerr();
-  // setPerfTier(0) 已把 ACTIVE_GL_PLANE 关掉；启动时就不要再建离屏 GL 机体上下文
-  if(WANT_GL_PLANE&&PERF.tier>0)initGLPlane();
-  if(WANT_GL_PLANE&&PERF.tier>0&&ASSETS.plane)initRealPlaneGL();
+  // 离屏 GL 机体不参与 DOM 合成，XWeb 下保底档同样保留（真机 0.4ms vs 2D 软光栅 9.3ms）。
+  // setPerfTier(0) 关闭的是 ACTIVE_GL_PLANE 标志，这里 initGLPlane 成功后会重新置回 true。
+  const planeStart=WANT_GL_PLANE&&(PERF.tier>0||XWEB_2D);
+  if(planeStart)initGLPlane();
+  if(planeStart&&ASSETS.plane)initRealPlaneGL();
   prog('准备就绪',1);
   await new Promise(r=>setTimeout(r,180));
   CAP.bootMs=Math.round(performance.now()-BOOT_T0);

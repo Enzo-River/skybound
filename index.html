@@ -93,7 +93,7 @@ html,body{width:100%;height:100%;overflow:hidden;background:#08121d;font-family:
 .devbar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:14px;font-size:10px;color:#7f9bb5;letter-spacing:.08em}
 .devbtn{font-size:10px;letter-spacing:.14em;padding:6px 15px;border-radius:16px;border:1px solid rgba(130,220,205,.35);background:rgba(30,70,80,.25);color:#b9e9e0;cursor:pointer}
 .devbtn:hover{border-color:#69e3c2}
-#devPanel{z-index:25;background:rgba(4,12,20,.78);backdrop-filter:blur(9px);display:flex;align-items:center;justify-content:center;padding:20px}
+#devPanel{z-index:25;background:rgba(4,12,20,.90);display:flex;align-items:center;justify-content:center;padding:20px}
 .devcard{width:min(580px,94vw);max-height:88vh;overflow:auto;background:linear-gradient(160deg,rgba(18,42,60,.97),rgba(8,20,32,.98));border:1px solid rgba(120,200,210,.28);border-radius:16px;padding:22px 24px}
 .devcard h2{font-size:16px;font-weight:300;letter-spacing:.2em;margin-bottom:16px;color:#9fe8d4}
 .devcard table{width:100%;border-collapse:collapse;font-size:11px;line-height:1.75}
@@ -228,6 +228,9 @@ const TAU=Math.PI*2;
 const canvas=$('#game'), ctx=canvas.getContext('2d',{alpha:true});
 const skyCanvas=$('#sky'), skyCtx=skyCanvas.getContext('2d',{alpha:false});
 const sceneCanvas=$('#scene');
+// 缓存高频 DOM 引用：避免每帧 querySelector + 无变化的 style/text 写入触发样式重算
+const elThrFill=$('#thr .fill'),elThrVal=$('#thr .val'),elWarn=$('#warn'),elDevPanel=$('#devPanel');
+let lastThrPct=-1,lastWarnOn='',lastWarnTxt='';
 let W=0,H=0,DPR=1,S=1,HU=1;
 
 /* ---------------- 周期噪声（可无限平铺） ---------------- */
@@ -1647,7 +1650,8 @@ stickEl.addEventListener('pointerup',endStick);stickEl.addEventListener('pointer
 const thrEl=$('#thr');
 function setThr(e){
   const r=thrEl.getBoundingClientRect(),t=clamp(1-(e.clientY-r.top)/r.height,0,1);
-  state.throttle=t;$('#thr .fill').style.height=(t*100)+'%';$('#thr .val').textContent=Math.round(t*100)+'%';
+  state.throttle=t;const thrPct=Math.round(t*100);
+  if(thrPct!==lastThrPct){lastThrPct=thrPct;elThrFill.style.height=thrPct+'%';elThrVal.textContent=thrPct+'%';}
 }
 thrEl.addEventListener('pointerdown',e=>{if(thrEl.setPointerCapture)try{thrEl.setPointerCapture(e.pointerId);}catch(_){}setThr(e);});
 thrEl.addEventListener('pointermove',e=>{if(!thrEl.hasPointerCapture||thrEl.hasPointerCapture(e.pointerId))setThr(e);});
@@ -1731,7 +1735,8 @@ function resetFlight(){
   state.throttle=p.id==='glider'?.1:.62;state.vy=0;state.crashed=false;state.stall=false;
   state.crashReason='';state.crashT=0;state.flightT=0;state.landInfo=null;
   state.aoa=0;state.gforce=1;state.fpa=0;state.slip=0;state.flap=0;state.gear=0;
-  $('#thr .fill').style.height=(state.throttle*100)+'%';$('#thr .val').textContent=Math.round(state.throttle*100)+'%';
+  const thrPct=Math.round(state.throttle*100);
+  if(thrPct!==lastThrPct){lastThrPct=thrPct;elThrFill.style.height=thrPct+'%';elThrVal.textContent=thrPct+'%';}
 }
 function update(dt){
   readInput();
@@ -1756,7 +1761,8 @@ function update(dt){
   state.flightT+=dt;
   const p=PLANES[state.plane],t=performance.now()*.001;
   state.throttle=clamp(state.throttle+input.thrDelta*dt*.42,0,1);
-  $('#thr .fill').style.height=(state.throttle*100)+'%';$('#thr .val').textContent=Math.round(state.throttle*100)+'%';
+  const thrPct=Math.round(state.throttle*100);
+  if(thrPct!==lastThrPct){lastThrPct=thrPct;elThrFill.style.height=thrPct+'%';elThrVal.textContent=thrPct+'%';}
   // ---- 姿态：滚转自动回中，俯仰带阻尼
   const tgtRoll=input.roll*p.roll*1.02;
   state.roll=lerp(state.roll,tgtRoll,1-Math.exp(-dt*3.0));
@@ -1815,8 +1821,10 @@ function update(dt){
     }
     if(state.mode!=='fly')return;
   }
-  $('#warn').style.opacity=(state.nearGround||state.stall)?'1':'0';
-  $('#warn').textContent=state.stall?'失　速　·　STALL':'拉　起　·　PULL UP';
+  const warnOn=(state.nearGround||state.stall)?'1':'0';
+  const warnTxt=state.stall?'失　速　·　STALL':'拉　起　·　PULL UP';
+  if(warnOn!==lastWarnOn){lastWarnOn=warnOn;elWarn.style.opacity=warnOn;}
+  if(warnTxt!==lastWarnTxt){lastWarnTxt=warnTxt;elWarn.textContent=warnTxt;}
   state.timeAcc+=dt;
   if((state.stall||state.nearGround)&&state.timeAcc>.62){state.timeAcc=0;AudioSys.beep(state.stall?660:880,.10,.055);}
   // ---- P3 任务：昼夜推进 / 阵风 / 检查点 / 着陆评分
@@ -4023,7 +4031,7 @@ function loop(t){
       }else PERF.lowT=0;
     }
     if(typeof glGuard==='function')glGuard();
-    if(AUTO)diag.textContent=errLog+'FPS='+state.fps+' tier='+PERF.tier+':'+PERF_TIERS[PERF.tier].name+
+    if(AUTO&&!elDevPanel.classList.contains('hide'))diag.textContent=errLog+'FPS='+state.fps+' tier='+PERF.tier+':'+PERF_TIERS[PERF.tier].name+
       ' drops='+PERF.drops.map(d=>d[0]).join(',')+' objects='+objects.length+' RW='+RW+'x'+RH+
       ' alt='+Math.round(state.y)+' spd='+Math.round(state.speed)+' mode='+state.mode+
       ' drawn h='+drawStat.h+' church='+drawStat.c+' tree='+drawStat.t+

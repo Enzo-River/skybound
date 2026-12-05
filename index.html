@@ -4056,10 +4056,12 @@ function loop(t){
         }
       }else PERF.lowT=0;
     }
-    // 升档恢复：仅 XWeb 2D 路径、且已降到保底时启用。
+    // 升档恢复：仅 XWeb 2D 路径、且已降到保底（tier0）时启用。
+    // 关键：上限必须锁死 tier1 —— 真机实测标准档(tier2)场景 38.9ms、p50 50ms 撑不住，
+    // 若允许 1→2 就会形成「升到标准→撑不住降回→再升」的来回震荡（v=e 实测 4 次）。
     // 连续 6 秒达标（p95 明显低于当前档阈值 + FPS 高于目标）才回升一级，
     // 回滞设计避免刚升上去又因偶发尖峰降回来形成震荡。
-    if(state.mode==='fly'&&PERF.auto&&XWEB_2D&&PERF.tier>0&&PERF.tier<2&&nowMs>PERF.protectUntil){
+    if(state.mode==='fly'&&PERF.auto&&XWEB_2D&&PERF.tier===0&&nowMs>PERF.protectUntil){
       const upLimit=[18,20,24,28][PERF.tier];
       const healthy=PERF.samples>=12&&PERF.p95<1000/upLimit*1.05&&state.fps>upLimit*1.25;
       PERF.upT=healthy?PERF.upT+.5:0;
@@ -4248,7 +4250,7 @@ function buildMenu(){
   mkChips($('#qualChips'),quals,qCur,i=>{
     if(i===0){
       state.qualityMode='auto';state.baseQuality=1;PERF.auto=true;
-      setPerfTier(LITE?1:2,false,true);
+      setPerfTier((LITE||XWEB_2D)?1:2,false,true);
     }else{
       state.qualityMode='manual';state.baseQuality=qVals[i];
       setPerfTier(PERF.tier,false,true);

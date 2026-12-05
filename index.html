@@ -826,13 +826,17 @@ const PERF={tier:QS.has('tier')?clamp(parseInt(QS.get('tier'))||0,0,3):(LITE?1:2
 // p50 帧间隔减去 JS 侧 update+render，剩余即合成/GPU 呈现/等待；仅作真机定位用
 function profGap(){const p=PERF.prof;return PERF.samples?+(Math.max(0,PERF.p50-p.update-p.total)).toFixed(1):0;}
 // 地形 shader 只在「确认为硬件 GPU + 非低配」时启用；飞机 GL 负载极小，软件后端也可跑
-const WANT_GL_SCENE=GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>=2&&!CAP.software&&!LITE&&CAP.cores>=4);
-const WANT_GL_TERR=!WANT_GL_SCENE&&(GLMODE==='1'||(GLMODE!=='0'&&CAP.webgl>0&&!CAP.software&&!LITE&&CAP.cores>=4));
+// 微信 XWeb + Adreno 上三层 canvas（#sky/#scene/#game）合成实测要 25~46ms，
+// JS 只有 4~8ms；因此 XWeb 默认不吃 GL 场景，走 2D 光线投射（机体 GL 仍保留）。
+// ?gl=1 可显式强制 GL 场景用于对比测试。
+const XWEB_2D=IN_WECHAT&&WEBVIEW_ENGINE==='XWeb'&&GLMODE!=='1';
+const WANT_GL_SCENE=GLMODE==='1'||(!XWEB_2D&&GLMODE!=='0'&&CAP.webgl>=2&&!CAP.software&&!LITE&&CAP.cores>=4);
+const WANT_GL_TERR=!WANT_GL_SCENE&&(GLMODE==='1'||(!XWEB_2D&&GLMODE!=='0'&&CAP.webgl>0&&!CAP.software&&!LITE&&CAP.cores>=4));
 const WANT_GL_PLANE=GLMODE!=='0'&&CAP.webgl>0&&(GLMODE==='1'||!CAP.software);
 if(LITE){state.quality=.5;state.baseQuality=.5;}
 // 拟真总开关（动态）：只有标准/高清档才启用 3D 体块与地形材质，帧率不足时自动让位
 const realOn=()=>PERF.tier>=2&&(REAL_OVERRIDE===null?(!LITE&&state.quality>=.9):REAL_OVERRIDE);
-let ACTIVE_GL_TERR=false,ACTIVE_GL_PLANE=false,ACTIVE_GL_SCENE=false,GL_REASON='';
+let ACTIVE_GL_TERR=false,ACTIVE_GL_PLANE=false,ACTIVE_GL_SCENE=false,GL_REASON=XWEB_2D?'xweb-2d-preferred':'';
 if(AUTO){
   if(QS.has('plane'))state.plane=clamp(parseInt(QS.get('plane'))||0,0,2);
   if(QS.has('time')){const t=QS.get('time');if(SKIES[t]){state.time=t;SK=SKIES[t];}}
@@ -861,7 +865,7 @@ function planePool(F,id){
   P3D.scratch[id]=it;return it;
 }
 const V3A=[0,0,0],V3B=[0,0,0],V3C=[0,0,0];
-function vSetNorm(a,x,y,z){const l=Math.hypot(x,y,z)||1;a[0]=x/l;a[1]=y/l;a[2]=z/l;return a;}
+function vSetNorm(a,x,y,z){const l=Math.sqrt(x*x+y*y+z*z)||1;a[0]=x/l;a[1]=y/l;a[2]=z/l;return a;}
 const MIXA=[0,0,0],MIXB=[0,0,0];
 // 极致细节：非低配档启用高细分网格与表面细节；低配档沿用精简网格保帧率
 const DETAIL=!LITE;
@@ -878,7 +882,7 @@ function vAdd(a,b){return[a[0]+b[0],a[1]+b[1],a[2]+b[2]];}
 function vSub(a,b){return[a[0]-b[0],a[1]-b[1],a[2]-b[2]];}
 function vDot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
 function vCross(a,b){return[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];}
-function vNorm(a){const l=Math.hypot(a[0],a[1],a[2])||1;return[a[0]/l,a[1]/l,a[2]/l];}
+function vNorm(a){const l=Math.sqrt(a[0]*a[0]+a[1]*a[1]+a[2]*a[2])||1;return[a[0]/l,a[1]/l,a[2]/l];}
 function vKey(p){return p[0].toFixed(3)+','+p[1].toFixed(3)+','+p[2].toFixed(3);}
 
 function buildMesh(id,detail){
@@ -1204,24 +1208,33 @@ function renderPlane3D(c,cw,ch,id,paintIdx,o){
   list.sort((a,b)=>b.z-a.z);
   const css=c=>'rgb('+(c[0]|0)+','+(c[1]|0)+','+(c[2]|0)+')';
   const mixC=(a,b,t,o)=>{o[0]=lerp(a[0],b[0],t);o[1]=lerp(a[1],b[1],t);o[2]=lerp(a[2],b[2],t);return o;};
+  const AVG=P3D.scratch.avg||(P3D.scratch.avg=[0,0,0]);
   for(const it of list){
     c.beginPath();c.moveTo(it.pts[0][0],it.pts[0][1]);
     for(let i=1;i<it.pts.length;i++)c.lineTo(it.pts[i][0],it.pts[i][1]);
     c.closePath();
-    // 亮度极值顶点决定渐变方向：从暗侧到亮侧，真实体现漆面明暗过渡
-    let iMin=0,iMax=0,lMin=1e9,lMax=-1;
-    for(let i=0;i<it.cols.length;i++){
-      const l=it.cols[i][0]+it.cols[i][1]+it.cols[i][2];
-      if(l<lMin){lMin=l;iMin=i;}if(l>lMax){lMax=l;iMax=i;}
-    }
-    const p0=it.pts[iMin],p1=it.pts[iMax];
-    if(it.flat||it.glass||Math.hypot(p1[0]-p0[0],p1[1]-p0[1])<=1.5){
-      const av=mixC(it.cols[0],it.cols[it.cols.length-1],.5,MIXA);
-      c.fillStyle=css(it.flat?mixC(it.cols[iMin],it.cols[iMax],.5,MIXB):av);
+    if(SIMPLE){
+      // 保底档：每面一个平均色实心填充，省掉上百次 createLinearGradient/addColorStop
+      AVG[0]=AVG[1]=AVG[2]=0;
+      for(const col of it.cols){AVG[0]+=col[0];AVG[1]+=col[1];AVG[2]+=col[2];}
+      const n=it.cols.length||1;AVG[0]/=n;AVG[1]/=n;AVG[2]/=n;
+      c.fillStyle=css(AVG);
     }else{
-      const g=c.createLinearGradient(p0[0],p0[1],p1[0],p1[1]);
-      g.addColorStop(0,css(it.cols[iMin]));g.addColorStop(1,css(it.cols[iMax]));
-      c.fillStyle=g;
+      // 亮度极值顶点决定渐变方向：从暗侧到亮侧，真实体现漆面明暗过渡
+      let iMin=0,iMax=0,lMin=1e9,lMax=-1;
+      for(let i=0;i<it.cols.length;i++){
+        const l=it.cols[i][0]+it.cols[i][1]+it.cols[i][2];
+        if(l<lMin){lMin=l;iMin=i;}if(l>lMax){lMax=l;iMax=i;}
+      }
+      const p0=it.pts[iMin],p1=it.pts[iMax];
+      if(it.flat||it.glass||Math.hypot(p1[0]-p0[0],p1[1]-p0[1])<=1.5){
+        const av=mixC(it.cols[0],it.cols[it.cols.length-1],.5,MIXA);
+        c.fillStyle=css(it.flat?mixC(it.cols[iMin],it.cols[iMax],.5,MIXB):av);
+      }else{
+        const g=c.createLinearGradient(p0[0],p0[1],p1[0],p1[1]);
+        g.addColorStop(0,css(it.cols[iMin]));g.addColorStop(1,css(it.cols[iMax]));
+        c.fillStyle=g;
+      }
     }
     if(it.glass){
       c.globalAlpha=.60;c.fill();c.globalAlpha=1;
@@ -4092,7 +4105,8 @@ function updateDev(){
   }).join('');
   $('#devNote').textContent=(IN_WECHAT?'微信 WebView 的 WebGL/硬件加速不保证稳定，本页以实测帧率为准逐级降载；':'')+
     (LITE?'检测到低配触摸设备，从流畅档起步。':
-      (CAP.software?'WebGL 上下文可创建但为软件后端，地形保持 Canvas 2D。':'检测到硬件 GPU，按帧率动态调整分辨率与几何量。'))+
+      (CAP.software?'WebGL 上下文可创建但为软件后端，地形保持 Canvas 2D。':
+        (XWEB_2D?'微信 XWeb 下三层 canvas 合成开销过高，地形默认走 Canvas 2D；?gl=1 可强制 GL 对比。':'检测到硬件 GPU，按帧率动态调整分辨率与几何量。')))+
     ' 当前 '+PERF_TIERS[PERF.tier].name+'档：DPR≤'+PERF.dprCap+'，地形步数'+glSteps+'，体块距离'+SOLID_REACH+'m，材质'+(PERF.materialOn?'开':'关')+'。'+
     ' 降档看 1.2 秒窗口的 p95 帧时（尖峰 0.8 秒触发）或平均 FPS（1.2 秒触发），保护期 1.4 秒、冷却 1.8 秒。'+
     ' 飞行中可直接点右上角「自检」按钮（或键盘 I）取飞行态帧率，不必暂停；选机菜单的自检只代表菜单背景负载。'+

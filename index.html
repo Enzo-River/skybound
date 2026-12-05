@@ -2956,7 +2956,10 @@ function setPerfTier(tier,announce,doResize){
   tier=clamp(tier|0,0,3);
   const old=PERF.tier,T=PERF_TIERS[tier];
   PERF.tier=tier;
-  PERF.dprCap=T.dpr;PERF.rwCap=T.rw;PERF.cloudLayers=T.clouds;PERF.rainN=T.rain;
+  // XWeb 2D 路径：主画布 DPR=1 被浏览器拉伸 2.29× 到物理屏，是全局微模糊主因。
+  // 流畅档单独把 dprCap 提到 1.25，显示拉伸降到 1.83×，天空/HUD/机体/地形全部受益；
+  // RW 由 rwCap=600 截断，CPU 地形仅 +11%（24→26.6ms，仍在 33.3ms 预算内）。
+  PERF.dprCap=(XWEB_2D&&tier===1)?1.25:T.dpr;PERF.rwCap=T.rw;PERF.cloudLayers=T.clouds;PERF.rainN=T.rain;
   PERF.materialOn=T.mat;PERF.glEnabled=T.gl;
   state.quality=clamp(state.baseQuality*T.q,.30,1.40);
   glSteps=clamp(Math.round(T.steps*(state.quality>1.15?1.12:1)),24,128);

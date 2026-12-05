@@ -175,6 +175,7 @@ body.touchui #rotateTip{display:block}
     <div class="tbtn" data-act="view">视角</div>
     <div class="tbtn" data-act="flap">襟翼</div>
     <div class="tbtn" data-act="gear">起落</div>
+    <div class="tbtn" data-act="dev">自检</div>
     <div class="tbtn" data-act="pause">暂停</div>
   </div>
 </div>
@@ -804,15 +805,16 @@ const PERF_TIERS=[
 ];
 const PERF_PROTECT_MS=1400,PERF_COOLDOWN_MS=1800,PERF_WIN_MS=1200;
 // 分段计时探针：指数平均，仅几个时间戳，本身开销可忽略；用于真机定位 50ms 花在哪
-const PROF={n:0,upd:0,terr:0,solidB:0,solidD:0,sprB:0,sprD:0,scene:0,hud:0,total:0};
+const PROF={n:0,upd:0,terr:0,solidB:0,solidD:0,sprB:0,sprD:0,scene:0,plane:0,weather:0,hudCore:0,hud:0,total:0};
 function profAdd(k,v){if(k==='n')return;PROF[k]+=v;}
 function profFlush(){PROF.n++;return PROF.n>=20;}
-function profReset(){for(const k of ['upd','terr','solidB','solidD','sprB','sprD','scene','hud','total'])PROF[k]=0;PROF.n=0;}
+function profReset(){for(const k of ['upd','terr','solidB','solidD','sprB','sprD','scene','plane','weather','hudCore','hud','total'])PROF[k]=0;PROF.n=0;}
 function profRead(){
   const n=PROF.n||1;
   return {samples:n,update:+(PROF.upd/n).toFixed(1),terrain:+(PROF.terr/n).toFixed(1),solidBuild:+(PROF.solidB/n).toFixed(1),
     solidDraw:+(PROF.solidD/n).toFixed(1),spriteBuild:+(PROF.sprB/n).toFixed(1),
-    spriteDraw:+(PROF.sprD/n).toFixed(1),scene:+(PROF.scene/n).toFixed(1),hud:+(PROF.hud/n).toFixed(1),
+    spriteDraw:+(PROF.sprD/n).toFixed(1),scene:+(PROF.scene/n).toFixed(1),plane:+(PROF.plane/n).toFixed(1),
+    weather:+(PROF.weather/n).toFixed(1),hudCore:+(PROF.hudCore/n).toFixed(1),hud:+(PROF.hud/n).toFixed(1),
     total:+(PROF.total/n).toFixed(1)};
 }
 const PERF={tier:QS.has('tier')?clamp(parseInt(QS.get('tier'))||0,0,3):(LITE?1:2),
@@ -1668,6 +1670,7 @@ $('#touch').addEventListener('click',e=>{
   const a=e.target.dataset.act;
   if(a==='view')toggleView();
   if(a==='pause')togglePause();
+  if(a==='dev'){e.stopPropagation();openDev();}   // 飞行中直接自检，不切 mode，采样仍是飞行态
   if(a==='flap'){state.flap=state.flap?0:1;toast(state.flap?'襟翼放下':'襟翼收起');}
   if(a==='gear'){state.gear=state.gear?0:1;toast(state.gear?'起落架放下':'起落架收起');}
 });
@@ -3959,20 +3962,26 @@ function render(dt){
     ctx.clearRect(0,0,W,H);
   }
   const _r1=performance.now();
+  let _hp0=_r1,_hp1=_r1,_hp2=_r1;
   // 机身 / 座舱框固定在屏幕坐标系（不随画面滚转二次平移）
   if(state.mode==='fly'||state.mode==='crash'){
+    _hp0=performance.now();
     if(state.view==='chase')drawAircraft3rd(ctx);
     else drawCockpitFrame(ctx);
+    _hp1=performance.now();
   }
   if(state.mode==='fly'){
-    drawWeather(ctx,dt);
+    drawWeather(ctx,dt);_hp2=performance.now();
     drawHUD(ctx,dt);
   }else if(state.mode==='crash'){
+    _hp2=performance.now();
     drawHUD(ctx,dt);
     drawCrashFX(ctx);
   }
-  profAdd('scene',_r1-_r0);profAdd('hud',performance.now()-_r1);
-  profAdd('total',performance.now()-_r0);
+  const _rEnd=performance.now();
+  profAdd('scene',_r1-_r0);
+  profAdd('plane',_hp1-_hp0);profAdd('weather',_hp2-_hp1);profAdd('hudCore',_rEnd-_hp2);
+  profAdd('hud',_rEnd-_r1);profAdd('total',_rEnd-_r0);
 }
 
 let lastT=0,fpsAcc=0,fpsN=0;
@@ -4053,7 +4062,7 @@ function updateDev(){
     ['性能档位',PERF.tier+' / '+PERF_TIERS[PERF.tier].name+(PERF.auto?'（自动降级开启）':'（固定档位）')],
     ['降级记录',PERF.drops.length?PERF.drops.map(d=>d[0]).join(' → '):'无'],
     ['帧时 p50 / p95',PERF.samples?(PERF.p50.toFixed(1)+' / '+PERF.p95.toFixed(1)+' ms · '+PERF.samples+' 帧窗口'):'采样中'],
-    ['分段耗时 ms',(()=>{const p=PERF.prof;return '更新 '+p.update+' · 场景 '+p.scene+'（地形 '+p.terrain+' / 体块生成 '+p.solidBuild+' / 绘制 '+p.solidDraw+' / sprite生成 '+p.spriteBuild+' / 绘制 '+p.spriteDraw+'）· HUD '+p.hud+' · JS合计 '+(p.update+p.total).toFixed(1)+' · 帧间隔 '+PERF.p50.toFixed(1)+' · 外部 '+profGap()+' · '+p.samples+'帧';})()],
+    ['分段耗时 ms',(()=>{const p=PERF.prof;return '更新 '+p.update+' · 场景 '+p.scene+'（地形 '+p.terrain+' / 体块生成 '+p.solidBuild+' / 绘制 '+p.solidDraw+' / sprite生成 '+p.spriteBuild+' / 绘制 '+p.spriteDraw+'）· HUD '+p.hud+'（机体 '+p.plane+' / 天气 '+p.weather+' / 仪表 '+p.hudCore+'）· JS合计 '+(p.update+p.total).toFixed(1)+' · 帧间隔 '+PERF.p50.toFixed(1)+' · 外部 '+profGap()+' · '+p.samples+'帧';})()],
     ['降档冷却',PERF.lastDrop?(Math.max(0,PERF_COOLDOWN_MS-(performance.now()-PERF.lastDrop))/1000).toFixed(1)+' s':'就绪'],
     ['渲染画质',state.quality.toFixed(2)+' → '+RW+'×'+RH+' · DPR '+DPR+' · 步数 '+glSteps+' · 体块 '+SOLID_REACH+'m'],
     ['材质纹理',ASSETS.mat?'已加载':(ASSETS.matPending?'后台加载中':'程序化 / 未启用')],
@@ -4078,7 +4087,7 @@ function updateDev(){
       (CAP.software?'WebGL 上下文可创建但为软件后端，地形保持 Canvas 2D。':'检测到硬件 GPU，按帧率动态调整分辨率与几何量。'))+
     ' 当前 '+PERF_TIERS[PERF.tier].name+'档：DPR≤'+PERF.dprCap+'，地形步数'+glSteps+'，体块距离'+SOLID_REACH+'m，材质'+(PERF.materialOn?'开':'关')+'。'+
     ' 降档看 1.2 秒窗口的 p95 帧时（尖峰 0.8 秒触发）或平均 FPS（1.2 秒触发），保护期 1.4 秒、冷却 1.8 秒。'+
-    ' 飞行中按 暂停 → 设备自检（或键盘 I）可查看飞行帧率；选机菜单的自检只代表菜单背景负载。'+
+    ' 飞行中可直接点右上角「自检」按钮（或键盘 I）取飞行态帧率，不必暂停；选机菜单的自检只代表菜单背景负载。'+
     ' 分段耗时是 CPU 侧 20 帧滚动均值（更新+渲染）；外部＝p50 帧间隔−JS合计，代表合成/GPU 呈现/等待；WebGL 绘制为异步提交，地形项偏低不代表 GPU 不耗时。'+
     ' 点「复制诊断信息」可把以上数据与完整诊断一起复制，直接粘贴发我。'+
     ' 若仍偏卡可在网址后加 ?tier=0 强制保底，或 ?gl=0 强制 2D；恢复自动档用 ?auto=1。';

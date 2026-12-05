@@ -627,8 +627,9 @@ function cloudFbm(x,y){
   return s/n;
 }
 function buildClouds(){
-  // 贴图分辨率减半，但 fbm 采样坐标等比放大 2 倍，云图案与原 1024×256 完全一致
-  const cw=512,ch=128,SS=2,c=document.createElement('canvas');c.width=cw;c.height=ch;
+  // 云贴图保持 1024×256：fbm 采样坐标 SS=1，云图案尺度与旧 512×128/SS=2 一致，
+  // 但放大到屏幕时每片云多一倍采样点，边缘更细腻；生成是一次性成本，运行时零开销。
+  const cw=1024,ch=256,SS=1,c=document.createElement('canvas');c.width=cw;c.height=ch;
   const cc=c.getContext('2d'),id=cc.createImageData(cw,ch),buf=new Uint32Array(id.data.buffer);
   for(let y=0;y<ch;y++)for(let x=0;x<cw;x++){
     const n=cloudFbm(x*SS,y*SS),v=y/ch;
@@ -2924,8 +2925,12 @@ function resize(){
   HU=clamp(cssS,.72,1.2)*DPR;
   focalMain=(W*.5)/Math.tan(FOV*.5);
   const rwMin=PERF.tier===0?220:(LITE?240:320),rwMax=PERF.rwCap||940;
-  RW=clamp(Math.round(W*(LITE?.50:.60)*state.quality),rwMin,rwMax);
-  RH=Math.round(RW*1.56);
+  // XWeb 2D 路径：z 步进放宽省出 CPU 预算，横向采样系数 0.60→0.76，
+  // 流畅档 RW 427→541（放大 2.52×→1.99×）；纵向比例 1.56→1.40 压缩过绘制，
+  // 可见区采样密度 H*RW/W 不变，滚转余量仍有 130px（屏幕角点 624px）。
+  const rwK=LITE?.50:(XWEB_2D?.76:.60);
+  RW=clamp(Math.round(W*rwK*state.quality),rwMin,rwMax);
+  RH=Math.round(RW*(XWEB_2D?1.40:1.56));
   off=document.createElement('canvas');off.width=RW;off.height=RH;
   offCtx=off.getContext('2d');
   terrImg=offCtx.createImageData(RW,RH);
@@ -2975,8 +2980,10 @@ function renderTerrain(){
 function renderTerrainCPU(){
   const buf=terrU32,db=depthBuf;
   buf.fill(0);db.fill(0);
-  // 保底档放宽 z 步进：远处有雾遮掩，采样减半肉眼几乎无差，CPU 光线投射省约一半迭代
-  const zStep=PERF.tier===0?.041:.0205;
+  // 保底档放宽 z 步进：远处有雾遮掩，采样减半肉眼几乎无差，CPU 光线投射省约一半迭代。
+  // XWeb 2D 路径无 GL 合成负担但 CPU 地形是主瓶颈，流畅档也放宽到 .030，
+  // 省下的迭代预算用于把 RW 从 427 提到 541，横向细节净提升。
+  const zStep=PERF.tier===0?.041:(XWEB_2D?.030:.0205);
   const cy=state.y,sy=Math.sin(state.yaw),cyw=Math.cos(state.yaw);
   const horizon=RH*.5+Math.tan(state.pitch)*focalOff;
   const fog=SK.fog,ti=SK.tint;

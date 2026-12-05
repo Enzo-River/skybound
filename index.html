@@ -627,9 +627,10 @@ function cloudFbm(x,y){
   return s/n;
 }
 function buildClouds(){
-  // 云贴图保持 1024×256：fbm 采样坐标 SS=1，云图案尺度与旧 512×128/SS=2 一致，
-  // 但放大到屏幕时每片云多一倍采样点，边缘更细腻；生成是一次性成本，运行时零开销。
-  const cw=1024,ch=256,SS=1,c=document.createElement('canvas');c.width=cw;c.height=ch;
+  // 云贴图升到 2048×512：SS=0.5 保持与 1024×256/SS=1 完全相同的 fbm 图案尺度
+  // （第一倍频仍是 4 个周期），但每片云采样点翻倍，放大到屏幕时边缘更利；
+  // 生成是一次性成本（约 0.2~0.5s），运行时 drawImage 目标尺寸不变。
+  const cw=2048,ch=512,SS=.5,c=document.createElement('canvas');c.width=cw;c.height=ch;
   const cc=c.getContext('2d'),id=cc.createImageData(cw,ch),buf=new Uint32Array(id.data.buffer);
   for(let y=0;y<ch;y++)for(let x=0;x<cw;x++){
     const n=cloudFbm(x*SS,y*SS),v=y/ch;
@@ -2927,12 +2928,12 @@ function resize(){
   HU=clamp(cssS,.72,1.2)*DPR;
   focalMain=(W*.5)/Math.tan(FOV*.5);
   const rwMin=PERF.tier===0?220:(LITE?240:320),rwMax=PERF.rwCap||940;
-  // XWeb 2D 路径：z 步进放宽省出 CPU 预算，横向采样系数 0.60→0.76，
-  // 流畅档 RW 427→541（放大 2.52×→1.99×）；纵向比例 1.56→1.40 压缩过绘制，
-  // 可见区采样密度 H*RW/W 不变，滚转余量仍有 130px（屏幕角点 624px）。
+  // XWeb 2D 路径：z 步进放宽省出 CPU 预算，横向采样系数 0.60→0.76；
+  // 流畅档 RW 提到 660（放大 2.52×→2.04×），纵向比例 1.40→1.22 抵消像素增量，
+  // 总像素仅 +5%，滚转余量仍有约 34px/边（屏幕角点 624px，画布半高 658px）。
   const rwK=LITE?.50:(XWEB_2D?.76:.60);
   RW=clamp(Math.round(W*rwK*state.quality),rwMin,rwMax);
-  RH=Math.round(RW*(XWEB_2D?1.40:1.56));
+  RH=Math.round(RW*(XWEB_2D?(PERF.tier===1?1.22:1.40):1.56));
   off=document.createElement('canvas');off.width=RW;off.height=RH;
   offCtx=off.getContext('2d');
   terrImg=offCtx.createImageData(RW,RH);
@@ -2958,8 +2959,9 @@ function setPerfTier(tier,announce,doResize){
   PERF.tier=tier;
   // XWeb 2D 路径：主画布 DPR=1 被浏览器拉伸 2.29× 到物理屏，是全局微模糊主因。
   // 流畅档单独把 dprCap 提到 1.25，显示拉伸降到 1.83×，天空/HUD/机体/地形全部受益；
-  // RW 由 rwCap=600 截断，CPU 地形仅 +11%（24→26.6ms，仍在 33.3ms 预算内）。
-  PERF.dprCap=(XWEB_2D&&tier===1)?1.25:T.dpr;PERF.rwCap=T.rw;PERF.cloudLayers=T.clouds;PERF.rainN=T.rain;
+  // RW 上限由 600 提到 660，配合 RH 1.40→1.22，CPU 地形像素仅 +5%（仍在 33.3ms 预算内）。
+  PERF.dprCap=(XWEB_2D&&tier===1)?1.25:T.dpr;
+  PERF.rwCap=(XWEB_2D&&tier===1)?660:T.rw;PERF.cloudLayers=T.clouds;PERF.rainN=T.rain;
   PERF.materialOn=T.mat;PERF.glEnabled=T.gl;
   state.quality=clamp(state.baseQuality*T.q,.30,1.40);
   glSteps=clamp(Math.round(T.steps*(state.quality>1.15?1.12:1)),24,128);
@@ -3434,8 +3436,21 @@ function roundRect(c,x,y,w,h,r){
 }
 
 /* ---------------- 天空 ---------------- */
+// 照片上下边缘做羽化：大俯仰时照片矩形会移出视口，羽化后能自然融入渐变底，不再出现硬边/露底。
+function makeSkySoft(img){
+  const c=document.createElement('canvas');c.width=img.width;c.height=img.height;
+  const x=c.getContext('2d');x.drawImage(img,0,0);
+  x.globalCompositeOperation='destination-in';
+  const f=.085,g=x.createLinearGradient(0,0,0,img.height);
+  g.addColorStop(0,'rgba(0,0,0,0)');g.addColorStop(f,'rgba(0,0,0,1)');
+  g.addColorStop(1-f,'rgba(0,0,0,1)');g.addColorStop(1,'rgba(0,0,0,0)');
+  x.fillStyle=g;x.fillRect(0,0,img.width,img.height);
+  x.globalCompositeOperation='source-over';return c;
+}
 function drawSky(c){
-  const skyH=skyHorizon,bigW=W*2.6,bigH=H*3.0;
+  // 渐变底覆盖旋转后的整块视口：bigH 随俯仰动态放大，滚转余量取视口半对角线。
+  const skyH=skyHorizon,R=Math.hypot(W,H)*.5;
+  const bigW=W*3.2,bigH=2*(Math.abs(skyH)+R)+H*.30;
   const mixAt=(a,b,t)=>`rgb(${Math.round(lerp(a[0],b[0],t))},${Math.round(lerp(a[1],b[1],t))},${Math.round(lerp(a[2],b[2],t))})`;
   const gg=c.createLinearGradient(0,skyH-H*1.5,0,skyH+H*1.5);
   gg.addColorStop(0,mixAt(SK.top,SK.top,0));
@@ -3445,13 +3460,16 @@ function drawSky(c){
   gg.addColorStop(.500,`rgb(${SK.hor.join(',')})`);
   gg.addColorStop(.540,`rgb(${SK.fog.join(',')})`);
   gg.addColorStop(1,`rgb(${Math.round(SK.fog[0]*.62)},${Math.round(SK.fog[1]*.62)},${Math.round(SK.fog[2]*.62)})`);
+  // 先铺渐变底：即使照片矩形在大俯仰/滚转下移出视口，也只会看到同色系天空而非 #0a1826 底色。
+  c.fillStyle=gg;c.fillRect(-bigW*.5,skyH-bigH*.5,bigW,bigH);
   if(ASSETS.sky){
-    // 真实全景天空：按航向截取 1.6 倍视场，保持贴图宽高比，纵向铺到地平线以上
-    const span=1.6,frac=FOV/TAU*span,sw=frac*ASSETS.sky.width,skW=ASSETS.sky.width;
+    // 真实全景天空：按航向截取 1.6 倍视场；纵向扩到 2.32 屏高，羽化边接渐变底
+    const img=ASSETS.skySoft||ASSETS.sky;
+    const span=1.6,frac=FOV/TAU*span,sw=frac*img.width,skW=img.width;
     const u0=(((state.yaw/TAU+0.547)%1)+1)%1;
     const sx=(u0*skW-sw*.5+skW)%skW;
-    const dw=W*span,dh=H*span,dx=-dw*.5,dy=skyH-dh*.5;
-    const seg=(src,w,ddx,ddw)=>c.drawImage(ASSETS.sky,src,0,w,ASSETS.sky.height,ddx,dy,ddw,dh);
+    const dw=W*span,dh=H*span*1.45,dx=-dw*.5,dy=skyH-dh*.5;
+    const seg=(src,w,ddx,ddw)=>c.drawImage(img,src,0,w,img.height,ddx,dy,ddw,dh);
     if(sx+sw<=skW)seg(sx,sw,dx,dw);
     else{const part=skW-sx;seg(sx,part,dx,dw*part/sw+2);seg(0,sw-part,dx+dw*part/sw-2,dw*(sw-part)/sw+2);}
     // 与程序化天空渐变混合：保留照片云层，同时让地平线雾色与地形一致
@@ -3462,8 +3480,6 @@ function drawSky(c){
     }
     const night=clamp(1-WX.sun,0,1);
     if(night>.02){c.fillStyle='rgba(22,36,58,'+(night*.60).toFixed(3)+')';c.fillRect(dx,dy,dw,dh);}
-  }else{
-    c.fillStyle=gg;c.fillRect(-bigW/2,skyH-bigH/2,bigW,bigH);
   }
   // 太阳方位（世界固定，随航向进入/离开视野）
   let diff=.95-state.yaw;
@@ -4050,10 +4066,12 @@ function loop(t){
       // XWeb 2D 路径稳态 p95 实测 66.6ms，原 1.35×(67.5ms) 贴着阈值会误降级；
       // 放宽到 1.7×(85ms)，真卡（p95>85ms）仍会降。
       const spiky=PERF.p95>1000/limit*(XWEB_2D?1.7:1.35);   // 窗口内 5% 的帧明显超时
-      const slow=state.fps<limit;              // 整体帧率低于档位目标
+      // XWeb 下瞬时 fps<20 太容易触发（v=g 实测 24~29fps 仍出现 流畅→保底→流畅 震荡）；
+      // 只有「fps<15 且 p95>67.5ms」持续 3s 才认定真卡，尖峰仍按 85ms/0.8s 处理。
+      const slow=XWEB_2D?(state.fps<limit*.75&&PERF.p95>1000/limit*1.35):(state.fps<limit);
       if(spiky||slow){
         PERF.lowT+=.5;
-        const need=spiky?.8:1.2;               // 卡顿尖峰比单纯低帧率更快触发
+        const need=spiky?.8:(XWEB_2D?3.0:1.2); // 卡顿尖峰比单纯低帧率更快触发
         if(PERF.lowT>=need&&nowMs-PERF.lastDrop>PERF_COOLDOWN_MS){
           PERF.lastDrop=nowMs;PERF.lowT=0;setPerfTier(PERF.tier-1,true);
         }
@@ -4138,8 +4156,8 @@ function updateDev(){
       (CAP.software?'WebGL 上下文可创建但为软件后端，地形保持 Canvas 2D。':
         (XWEB_2D?'微信 XWeb 下三层 canvas 合成开销过高，地形默认走 Canvas 2D；?gl=1 可强制 GL 对比。':'检测到硬件 GPU，按帧率动态调整分辨率与几何量。')))+
     ' 当前 '+PERF_TIERS[PERF.tier].name+'档：DPR≤'+PERF.dprCap+'，地形步数'+glSteps+'，体块距离'+SOLID_REACH+'m，材质'+(PERF.materialOn?'开':'关')+'。'+
-    ' 降档看 1.2 秒窗口的 p95 帧时（尖峰 0.8 秒触发）或平均 FPS（1.2 秒触发），保护期 1.4 秒、冷却 1.8 秒。'+
-    (XWEB_2D?' XWeb 路径从流畅档起步、尖峰阈值放宽到 1.7×（真机稳态 p95 实测 66.6ms），保底档连续 6 秒达标会自动升回流畅档。':'')+
+    ' 降档看 1.2 秒窗口的 p95 帧时（尖峰 0.8 秒触发）或平均 FPS，保护期 1.4 秒、冷却 1.8 秒。'+
+    (XWEB_2D?' XWeb 路径从流畅档起步、尖峰阈值放宽到 1.7×（85ms/0.8s）；单纯低帧率需 fps<15 且 p95>67.5ms 持续 3s 才降，避免 24~29fps 时来回震荡；保底档连续 6 秒达标会自动升回流畅档（上限锁 tier1）。':'')+
     ' 飞行中可直接点右上角「自检」按钮（或键盘 I）取飞行态帧率，不必暂停；选机菜单的自检只代表菜单背景负载。'+
     ' 分段耗时是 CPU 侧 20 帧滚动均值（更新+渲染）；外部＝p50 帧间隔−JS合计，代表合成/GPU 呈现/等待；WebGL 绘制为异步提交，地形项偏低不代表 GPU 不耗时。'+
     ' 点「复制诊断信息」可把以上数据与完整诊断一起复制，直接粘贴发我。'+
@@ -4162,6 +4180,7 @@ window.__SKYBOUND_DIAG__=()=>({
 });
 // 一键复制：自检表全文 + 完整诊断 JSON + 页面地址 + 时间，微信 WebView 三级兜底
 function devReport(){
+  updateDev(); // 复制时重新采样，保证上方文本与下方实时 JSON 取自同一时刻
   const lines=['=== Skybound 设备自检 ===','时间：'+new Date().toLocaleString('zh-CN'),'页面：'+location.href,''];
   for(const [k,v] of devRows)lines.push(k+'：'+v);
   lines.push('','=== 诊断 JSON ===',JSON.stringify(window.__SKYBOUND_DIAG__()));
@@ -4327,7 +4346,7 @@ async function loadCoreAssets(prog){
       fetch('assets/houses.json').then(r=>{if(!r.ok)throw new Error('houses.json '+r.status);return r.json();}),
       fetch('assets/houses.bin').then(r=>{if(!r.ok)throw new Error('houses.bin '+r.status);return r.arrayBuffer();})
     ]);
-    ASSETS.sky=sky;ASSETS.ground=gd;ASSETS.groundN=gn;
+    ASSETS.sky=sky;ASSETS.skySoft=makeSkySoft(sky);ASSETS.ground=gd;ASSETS.groundN=gn;
     ASSETS.plane={meta:pj,bin:new Float32Array(pb),tex:texs};
     ASSETS.houses={meta:hj,bin:new Float32Array(hb)};
     ASSETS.ready=true;
